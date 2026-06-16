@@ -16,20 +16,53 @@ graph.to_result sums CostRecord.cost_usd and the eval asserts per-node tier cost
 
 from __future__ import annotations
 
-import logging
 from typing import TypeVar
 
-from agentkit import LLMClient
+from agentkit import LLMClient, Usage, get_logger
 from pydantic import BaseModel
+from tenacity import (
+    retry,
+    retry_if_exception_type,
+    stop_after_attempt,
+    wait_exponential,
+)
 
 from .config import ModelTier, settings
 from .schemas import CostRecord
 
-log = logging.getLogger("ultrahelpdesk.llm")
+log = get_logger("ultrahelpdesk.llm")
 
 T = TypeVar("T", bound=BaseModel)
 
 _client: LLMClient | None = None
+
+# Per-request timeout (seconds) and retry budget for the gateway ``parse`` call.
+# Read off Settings when present (the operator may tune them) with safe defaults,
+# so a stalled or transiently-5xx gateway fails fast and is retried with backoff
+# instead of hanging a request indefinitely (F17). Retries are scoped to
+# *transient* transport faults — never to a refusal / schema-miss / cost-ceiling,
+# which are deterministic and must surface immediately.
+_LLM_TIMEOUT_S: float = float(getattr(settings, "llm_request_timeout_s", 30.0))
+_LLM_MAX_ATTEMPTS: int = int(getattr(settings, "llm_max_attempts", 3))
+
+# OpenAI's transient transport errors. Imported defensively so a packaging change
+# can't break import; the tuple is empty (retry disabled) if openai is absent.
+try:
+    from openai import (
+        APIConnectionError,
+        APITimeoutError,
+        InternalServerError,
+        RateLimitError,
+    )
+
+    _TRANSIENT_ERRORS: tuple[type[Exception], ...] = (
+        APITimeoutError,
+        APIConnectionError,
+        InternalServerError,
+        RateLimitError,
+    )
+except Exception:  # noqa: BLE001 - openai shape change must not break import
+    _TRANSIENT_ERRORS = ()
 
 
 def client() -> LLMClient:
@@ -43,6 +76,34 @@ def client() -> LLMClient:
     if _client is None:
         _client = LLMClient.from_settings(settings)
     return _client
+
+
+@retry(
+    retry=retry_if_exception_type(_TRANSIENT_ERRORS)
+    if _TRANSIENT_ERRORS
+    else retry_if_exception_type(()),
+    stop=stop_after_attempt(_LLM_MAX_ATTEMPTS),
+    wait=wait_exponential(multiplier=0.5, max=8),
+    reraise=True,
+)
+async def _parse_with_retry(
+    *,
+    messages: list[dict[str, str]],
+    output_format: type[T],
+    model_id: str,
+    max_tokens: int,
+) -> tuple[T, Usage]:
+    """``client().parse`` with a per-request timeout + bounded retry on transient
+    gateway faults (5xx / connection / timeout / rate-limit). Refusals, schema
+    misses and cost-ceiling breaches are NOT retried (they raise non-transient
+    types tenacity ignores), so deterministic failures still surface at once."""
+    return await client().parse(
+        messages=messages,
+        response_format=output_format,
+        model=model_id,
+        max_tokens=max_tokens,
+        timeout=_LLM_TIMEOUT_S,
+    )
 
 
 async def parse_structured(
@@ -62,13 +123,13 @@ async def parse_structured(
     tier cost the graph/eval depend on. agentkit's own cost ceiling is a secondary
     guard; the helpdesk's per-ticket budget check lives in graph.to_result.
     """
-    parsed, usage = await client().parse(
+    parsed, usage = await _parse_with_retry(
         messages=[
             {"role": "system", "content": system},
             {"role": "user", "content": user},
         ],
-        response_format=output_format,
-        model=tier.model_id,
+        output_format=output_format,
+        model_id=tier.model_id,
         max_tokens=max_tokens,
     )
     cost = CostRecord(

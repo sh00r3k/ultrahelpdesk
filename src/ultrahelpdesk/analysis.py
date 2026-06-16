@@ -13,15 +13,16 @@ real graph) so tests pass a fake — no LLM, no embeddings, fully offline.
 from __future__ import annotations
 
 import inspect
-import logging
 from typing import Awaitable, Callable
+
+from agentkit import get_logger
 
 from .events import draft_ready_event, hub, staff_channel
 from .rag import InMemoryRetriever, Retriever
 from .schemas import Role, TicketResult
 from .store import Store
 
-log = logging.getLogger("ultrahelpdesk.analysis")
+log = get_logger("ultrahelpdesk.analysis")
 
 
 # How the graph result becomes an intent label. Intent is intentionally a free
@@ -141,7 +142,7 @@ async def analyze_tenant(
             # (text)->TicketResult contract — fall back when it rejects ticket_id.
             result = await _run_invoke(run, body, ticket.id)
         except Exception:  # one bad ticket must not abort the batch
-            log.exception("analyze: graph failed for ticket %s", ticket.id)
+            log.exception("analyze.graph_failed", ticket_id=ticket.id)
             continue
         cls = result.classification
         draft = (
@@ -178,5 +179,5 @@ async def analyze_tenant(
     from . import metrics
 
     metrics.mark_analyze()
-    log.info("analyze: tenant=%s classified=%d (of %d pending)", tenant, done, len(pending))
+    log.info("analyze.complete", tenant=tenant, classified=done, pending=len(pending))
     return done

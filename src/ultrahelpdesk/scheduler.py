@@ -23,13 +23,14 @@ a product user — there is no outbound user path anywhere in this module.
 
 from __future__ import annotations
 
-import logging
 from typing import Awaitable, Callable, Protocol
+
+from agentkit import get_logger
 
 from .config import settings
 from .store import Store
 
-log = logging.getLogger("ultrahelpdesk.scheduler")
+log = get_logger("ultrahelpdesk.scheduler")
 
 # Injectable seams so tests run fully offline. `AnalyzeFn` classifies+drafts a
 # tenant's unclassified tickets (analysis.analyze_tenant); `InsightsFn` generates
@@ -80,7 +81,7 @@ async def _default_kb_refresh(store: Store, tenant: str) -> None:
     tenant's KB from its integration source (e.g. the llm-gateway FAQ export) so
     drafts are always grounded in the freshest KB. Default is a logged no-op — the
     KB is otherwise refreshed out-of-band via `ultrahelpdesk kb ingest`."""
-    log.debug("kb-refresh hook (noop) for tenant=%s", tenant)
+    log.debug("scheduler.kb_refresh_noop", tenant=tenant)
 
 
 async def run_daily_batch(
@@ -107,11 +108,11 @@ async def run_daily_batch(
         try:
             await kb_refresh(store, tid)
         except Exception:  # KB refresh failure must not block analyze/insights
-            log.exception("daily batch: kb_refresh failed for tenant=%s", tid)
+            log.exception("scheduler.kb_refresh_failed", tenant=tid)
         try:
             entry["classified"] = await analyze(store, tid)
         except Exception:
-            log.exception("daily batch: analyze failed for tenant=%s", tid)
+            log.exception("scheduler.analyze_failed", tenant=tid)
             entry["error"] = "analyze_failed"
             summary[tid] = entry
             continue
@@ -119,10 +120,10 @@ async def run_daily_batch(
             report = await insights(store, tid, days)
             entry["report_id"] = getattr(report, "id", None)
         except Exception:
-            log.exception("daily batch: insights failed for tenant=%s", tid)
+            log.exception("scheduler.insights_failed", tenant=tid)
             entry["error"] = "insights_failed"
         summary[tid] = entry
-    log.info("daily batch complete: %d tenant(s)", len(summary))
+    log.info("scheduler.daily_batch_complete", tenants=len(summary))
     return summary
 
 
@@ -167,10 +168,10 @@ def register_jobs(
         misfire_grace_time=3600,
     )
     log.info(
-        "scheduler: registered daily batch '%s' at %02d:%02d",
-        DAILY_JOB_ID,
-        settings.scheduler_cron_hour,
-        settings.scheduler_cron_minute,
+        "scheduler.registered_daily_batch",
+        job_id=DAILY_JOB_ID,
+        hour=settings.scheduler_cron_hour,
+        minute=settings.scheduler_cron_minute,
     )
     return scheduler
 
@@ -196,5 +197,5 @@ def start_scheduler(
         scheduler, store, analyze=analyze, insights=insights, kb_refresh=kb_refresh, pool=pool
     )
     scheduler.start()
-    log.info("scheduler: started")
+    log.info("scheduler.started")
     return scheduler

@@ -13,12 +13,13 @@ posts anything to a user — it only populates the retrieval corpus.
 
 from __future__ import annotations
 
-import logging
 from typing import Awaitable, Callable
+
+from agentkit import get_logger
 
 from .rag.chunk import KbChunk, faq_to_chunks
 
-log = logging.getLogger("ultrahelpdesk.kb_ingest")
+log = get_logger("ultrahelpdesk.kb_ingest")
 
 Embedder = Callable[[list[str]], Awaitable[list[list[float]]]]
 
@@ -58,11 +59,11 @@ async def ingest_entries(
     upserted = await store.upsert_kb_chunks(tenant, kb_namespace, rows)
     docs = len({c.doc_id for c in chunks})
     log.info(
-        "kb_ingest: tenant=%s ns=%s docs=%d chunks=%d upserted=%d",
-        tenant,
-        kb_namespace,
-        docs,
-        len(chunks),
-        upserted,
+        "kb_ingest.upserted",
+        tenant=tenant,
+        kb_namespace=kb_namespace,
+        docs=docs,
+        chunks=len(chunks),
+        upserted=upserted,
     )
     return {"docs": docs, "chunks": len(chunks), "upserted": upserted}

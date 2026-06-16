@@ -15,7 +15,8 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import logging
+
+from agentkit import get_logger
 
 from .events import (
     draft_ready_event,
@@ -32,7 +33,7 @@ from .schemas import (
 )
 from .store import Store
 
-log = logging.getLogger("ultrahelpdesk.ingest")
+log = get_logger("ultrahelpdesk.ingest")
 
 
 class SignatureError(Exception):
@@ -153,7 +154,7 @@ async def ingest_webhook(store: Store, tenant: str, payload: WebhookTicket) -> s
         if pai.category:
             external_category = pai.category
         classified = True
-        log.debug("ingest: product_ai passthrough for %s/%s", tenant, payload.external_id)
+        log.debug("ingest.product_ai_passthrough", tenant=tenant, external_id=payload.external_id)
 
     ticket = await store.upsert_external_ticket(
         tenant,

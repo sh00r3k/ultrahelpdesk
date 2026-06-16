@@ -13,10 +13,11 @@ embed_model from the EMBEDDINGS_*-aliased Settings fields.
 
 from __future__ import annotations
 
-import logging
 from typing import Awaitable, Callable, Protocol
 
-log = logging.getLogger("ultrahelpdesk.embeddings")
+from agentkit import get_logger
+
+log = get_logger("ultrahelpdesk.embeddings")
 
 
 class Embedder(Protocol):

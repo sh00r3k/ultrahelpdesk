@@ -20,12 +20,13 @@ Keys are NEVER hardcoded — they come from the host .env via Settings
 
 from __future__ import annotations
 
-import logging
 from typing import Any
+
+from agentkit import get_logger
 
 from .config import settings
 
-log = logging.getLogger("ultrahelpdesk.observability")
+log = get_logger("ultrahelpdesk.observability")
 
 
 def callback_handler(

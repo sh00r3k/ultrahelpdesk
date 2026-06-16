@@ -17,8 +17,39 @@ overwrites its chunks rather than duplicating them.
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from uuid import uuid4
+
+# Invisible / direction-control code points an attacker can hide instructions in
+# (zero-width joiners/spaces, BOM, bidi overrides, LRM/RLM). Stripped before any
+# KB text is embedded/stored (SEC-10) or fed to an LLM (SEC-11), so hidden-
+# character payloads cannot survive ingest into the retrievable corpus.
+_ZERO_WIDTH_BIDI = (
+    "​‌‍‎‏"  # ZWSP, ZWNJ, ZWJ, LRM, RLM
+    "‪‫‬‭‮"  # bidi embeddings/overrides
+    "⁦⁧⁨⁩"  # bidi isolates
+    "⁠﻿"  # word-joiner, BOM/ZWNBSP
+)
+_ZERO_WIDTH_BIDI_RE = re.compile(f"[{re.escape(_ZERO_WIDTH_BIDI)}]")
+
+# C0 (except \t \n \r) and C1 control characters — never legitimate in KB text.
+_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
+
+
+def sanitize_untrusted(text: str) -> str:
+    """NFKC-normalize and strip zero-width/bidi + C0/C1 control characters.
+
+    Applied to all untrusted text (KB chunks at ingest, backfilled ticket bodies
+    before they reach an LLM) so invisible-character instruction smuggling cannot
+    survive into the embedded corpus or a prompt. Tab/newline/CR are preserved;
+    everything else in the control ranges is dropped. Pure, idempotent."""
+    if not text:
+        return text
+    text = unicodedata.normalize("NFKC", text)
+    text = _ZERO_WIDTH_BIDI_RE.sub("", text)
+    text = _CONTROL_RE.sub("", text)
+    return text
 
 
 @dataclass
@@ -46,9 +77,12 @@ def faq_to_chunks(entries: list[dict]) -> list[KbChunk]:
     """
     chunks: list[KbChunk] = []
     for e in entries:
-        question = (e.get("question") or "").strip()
-        answer = (e.get("answer") or "").strip()
-        text = (e.get("text") or "").strip()
+        # SEC-10: strip invisible/control chars + NFKC-normalize before the text
+        # is slugged, embedded, or stored, so hidden-character instructions cannot
+        # survive ingest into the retrievable corpus.
+        question = sanitize_untrusted((e.get("question") or "").strip())
+        answer = sanitize_untrusted((e.get("answer") or "").strip())
+        text = sanitize_untrusted((e.get("text") or "").strip())
         if not (question or answer or text):
             continue
         if text and not (question or answer):
@@ -72,6 +106,8 @@ def doc_to_chunks(
     chunk_id is the ordinal index as a string ("0", "1", ...).
     """
     tags = tags or []
+    # SEC-10: normalize + strip invisible/control chars before chunking/storing.
+    text = sanitize_untrusted(text)
     paragraphs = [p.strip() for p in re.split(r"\n\s*\n", text) if p.strip()]
     chunks: list[KbChunk] = []
     buf = ""
