@@ -9,3 +9,4 @@ src/ultrahelpdesk/static/
 __pycache__/
 *.py[cod]
 .coverage
+.hypothesis/

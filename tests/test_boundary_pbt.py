@@ -82,8 +82,19 @@ def test_host_token_single_byte_mutation_rejected(role: str, pos: int, repl: str
     ):  # a no-op flip / separator can't change validity meaningfully
         return
     mutated = tok[:i] + repl + tok[i + 1 :]
-    with pytest.raises(AuthError):
-        verify_host_token(mutated, _SECRETS)
+    # The property is integrity, NOT "always raises": base64url is a 6-bit
+    # alphabet, so a single-char flip in a segment's trailing position can decode
+    # to the SAME bytes — an equivalent token. The real invariant is that a
+    # mutation can never forge a DIFFERENT identity: it is rejected, or (when
+    # byte-equivalent) still verifies to the same Principal. A collision onto a
+    # different valid payload would be an HMAC break.
+    try:
+        p = verify_host_token(mutated, _SECRETS)
+    except AuthError:
+        return
+    assert p.tenant == _TENANT
+    assert p.role is Role(role)
+    assert p.sub == "user_1"
 
 
 @pytest.mark.filterwarnings("ignore::jwt.warnings.InsecureKeyLengthWarning")
