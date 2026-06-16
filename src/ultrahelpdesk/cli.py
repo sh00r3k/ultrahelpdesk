@@ -34,6 +34,15 @@ def _provision_tenant(
     single sync psycopg connection, ensures the schema exists, and upserts the row.
     """
     mode = AIMode(ai_mode)  # validate against the enum (raises ValueError otherwise)
+    # SEC-03: a host-supplied HMAC secret must be strong enough to sign HS256
+    # tokens. Generated secrets (token_urlsafe(48)) are always long enough; only
+    # an explicitly-passed --hmac-secret can be too short, so reject it loudly.
+    min_secret_bytes = 32
+    if hmac_secret is not None and len(hmac_secret.encode("utf-8")) < min_secret_bytes:
+        raise ValueError(
+            f"--hmac-secret must be >= {min_secret_bytes} bytes (got "
+            f"{len(hmac_secret.encode('utf-8'))}); use a stronger secret."
+        )
     ns = kb_namespace if kb_namespace is not None else tenant_id
     with psycopg.connect(dsn, autocommit=True) as conn:
         conn.execute(DDL)  # ensure tables exist before insert (idempotent DDL)
@@ -73,7 +82,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="ultrahelpdesk")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    sub.add_parser("serve", help="Run the REST + MCP server")
+    sub.add_parser("serve", help="Run the REST API server")
 
     p_tenant = sub.add_parser("tenant", help="Manage tenants")
     tsub = p_tenant.add_subparsers(dest="tenant_cmd", required=True)
@@ -148,7 +157,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "serve":
         import uvicorn
 
-        uvicorn.run("ultrahelpdesk.api:app", host="0.0.0.0", port=8000)
+        # Bind from settings (HOST/PORT/WEB_CONCURRENCY) so the documented env
+        # knobs actually take effect; defaults stay 0.0.0.0:8000, 1 worker.
+        # workers>1 requires the import-string form (uvicorn forks the app).
+        uvicorn.run(
+            "ultrahelpdesk.api:app",
+            host=settings.host,
+            port=settings.port,
+            workers=settings.web_concurrency,
+        )
         return 0
 
     if args.cmd == "tenant" and args.tenant_cmd == "add":
@@ -166,17 +183,28 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[tenant add] error: {exc}", file=sys.stderr)
             return 2
         print(f"[tenant add] provisioned tenant {tid!r} (ai_mode={args.ai_mode})")
-        print(f"[tenant add] HMAC_SECRET={secret}")
-        print("[tenant add] store this secret host-side; the host signs HS256 tokens with it.")
+        # SEC-12: the freshly minted HMAC secret is sensitive. Only print it to an
+        # interactive TTY (one-time provisioning by an operator); when stdout is a
+        # pipe/log (CI, redirected output) suppress it so it never lands in logs.
+        if sys.stdout.isatty():
+            print(f"[tenant add] HMAC_SECRET={secret}")
+            print("[tenant add] store this secret host-side; the host signs HS256 tokens with it.")
+        else:
+            print(
+                "[tenant add] HMAC_SECRET withheld (stdout is not a TTY); "
+                "re-run interactively to reveal it, or pass --hmac-secret.",
+                file=sys.stderr,
+            )
         return 0
 
     if args.cmd == "kb-ingest":
         import json
+        from pathlib import Path
 
         from .kb_ingest import ingest_entries
 
         dsn = args.database_url or settings.database_url
-        with open(args.file, encoding="utf-8") as fh:
+        with Path(args.file).open(encoding="utf-8") as fh:
             doc = json.load(fh)
         ns = args.kb_namespace or doc.get("kb_namespace") or args.tenant
         entries = doc.get("entries", [])

@@ -5,33 +5,53 @@ on:
     branches: [main]
   pull_request:
 
+# Least-privilege default for the whole workflow (F7). Jobs elevate per-step
+# only where they genuinely need more (none here read/write contents beyond the
+# checkout's read-only clone).
+permissions:
+  contents: read
+
 jobs:
   backend:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      # Third-party actions are pinned to full commit SHAs (F7); the trailing
+      # comment records the human-readable tag the SHA corresponds to so a
+      # reviewer can audit the bump.
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - name: Install uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@f0ec1fc3b38f5e7cd731bb6ce540c5af426746bb # v5.4.2
         with:
           enable-cache: true
-      - name: Create venv + install (runtime + dev)
-        run: |
-          uv venv
-          uv pip install -e . --group dev
+      - name: Sync deps (locked, reproducible)
+        # uv.lock is committed (F6); --locked fails the build if the lock is
+        # stale rather than silently resolving floating versions.
+        run: uv sync --locked --group dev
       - name: Ruff lint
         run: uv run ruff check src tests
       - name: Ruff format check
         run: uv run ruff format --check src tests
       - name: Mypy
-        run: uv run mypy src || true
-      - name: Pytest
-        run: uv run pytest tests -q
+        # Blocking type gate (F1/ARCH-003): the `|| true` mask is gone so type
+        # regressions fail the build. Strict mode is staged separately (see
+        # docs/roadmap.md "mypy-strict" track).
+        run: uv run mypy src
+      - name: Import-linter (architecture gate)
+        # Enforces the domain/pricing layer stays framework-free (ARCH-001/004).
+        run: uv run lint-imports
+      - name: Pytest (branch coverage gate)
+        # Branch coverage with a fail-under floor (UHD-T05); -m 'not pg' keeps
+        # the default run zero-infra (Postgres integration tests are opt-in).
+        run: uv run pytest tests -q -m "not pg" --cov-branch --cov-fail-under=72
+      - name: Offline eval (golden set)
+        # Scores the golden tickets and fails on a quality regression (UHD-T09/F14).
+        run: uv run helpdesk eval
 
   frontend:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-node@1d0ff469b7ec7b3cb9d8673fde0c81c44821de2a # v4.2.0
         with:
           node-version: 20
       - name: Build SPA (widget + staff)
@@ -39,3 +59,41 @@ jobs:
         run: |
           npm ci
           npm run build
+
+  # --- supply-chain / security gates (F7) -------------------------------------
+  secrets-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0 # gitleaks needs full history to scan every commit
+      - name: Gitleaks
+        uses: gitleaks/gitleaks-action@83373cf2f8c4db6e24b41c1a9b086bb9619e9cd3 # v2.3.7
+        env:
+          GITLEAKS_VERSION: 8.21.2
+
+  dependency-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Install uv
+        uses: astral-sh/setup-uv@f0ec1fc3b38f5e7cd731bb6ce540c5af426746bb # v5.4.2
+      - name: pip-audit (locked dependency CVE scan)
+        # Export the resolved, pinned set (excluding the first-party project and
+        # the vendored toolkit) and audit it for known vulnerabilities.
+        run: |
+          uv export --frozen --no-emit-project --no-dev --format requirements-txt -o requirements-audit.txt
+          uvx pip-audit -r requirements-audit.txt
+
+  trivy-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Trivy filesystem scan
+        uses: aquasecurity/trivy-action@18f2510ee396bbf400402947b394f2dd8c87dbb0 # v0.29.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: 1

@@ -1,0 +1,36 @@
+# Pre-commit gate — mirrors the CI checks so drift is caught before push (F13).
+# Install once:  pre-commit install
+# Run on the whole tree:  pre-commit run --all-files
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.15.17
+    hooks:
+      - id: ruff
+        name: ruff (lint)
+        args: [--fix]
+      - id: ruff-format
+        name: ruff (format)
+
+  - repo: https://github.com/pre-commit/mirrors-mypy
+    rev: v1.13.0
+    hooks:
+      - id: mypy
+        # Type-check the source tree (non-strict for now; CI is the blocking
+        # gate and the strict flip is staged separately — see ARCH-003/007).
+        args: [src]
+        pass_filenames: false
+        additional_dependencies:
+          - pydantic>=2.9
+          - pydantic-settings>=2.6
+
+  - repo: https://github.com/seddonym/import-linter
+    rev: v2.1
+    hooks:
+      - id: import-linter
+        name: import-linter (architecture gate)
+
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.21.2
+    hooks:
+      - id: gitleaks
+        name: gitleaks (secret scan)

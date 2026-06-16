@@ -35,7 +35,7 @@ This is a **portfolio / OSS** project: the goal is to demonstrate engineering ju
 
 ```bash
 # 1. Install (agentkit is vendored at vendor/agentkit; uv resolves it via tool.uv.sources)
-uv sync
+uv sync --locked --group dev    # reproducible from the committed uv.lock
 
 # 2. Configure (copy the example env — note the filename is env.example, intentionally)
 cp env.example .env   # then edit LLM_BASE_URL / LLM_API_KEY / JWT_SECRET as needed
@@ -87,13 +87,13 @@ docker run -p 8000:8000 ultrahelpdesk   # CMD `helpdesk serve`; HEALTHCHECK on /
 | **Host-token auth** | HS256 per-tenant JWT (`iss=tenant`, `sub`, `role`, `exp`); role + tenant gates on every route; separate ops token for cross-tenant `/admin/*` | ✅ Wired |
 | **Per-request cost accounting** | `CostRecord` summed per ticket against a configurable max-cost ceiling | ✅ Wired |
 | **Prompt-injection guardrails** | Regex screen (OWASP LLM01) as a graph node before retrieval | ✅ Wired |
-| **RAG over pgvector** | `InMemoryRetriever` (dev/test) + `PgVectorRetriever` (tenant-scoped); PyMuPDF ingest; Ollama embeddings (768-dim) | ✅ Wired (`use_pgvector` flag) |
+| **RAG over pgvector** | `InMemoryRetriever` (dev/test) + `PgVectorRetriever` (tenant-scoped); JSON/markdown KB ingest; Ollama embeddings (768-dim) | ✅ Wired (`use_pgvector` flag) |
 | **Support-intelligence pipeline** | Webhook HMAC ingest + backfill → `analyze` → `insights` → `SupportReport`; APScheduler daily batch | ✅ Wired |
 | **Realtime** | SSE streams for the widget (`/tickets/{id}/stream`) and staff panel (`/staff/stream`) | ✅ Wired |
 | **Frontend** | React 18 + Vite 5 + Tailwind 3 SPA (chat widget + staff panel), built in Docker/CI | ✅ Wired |
 | **Observability** | Langfuse v2 callback handler (OFF by default) | ✅ Optional |
 | **OpenTelemetry spans** | OTel deps declared; endpoint read into settings | 🚧 Planned (not yet wired) |
-| **MCP server** (`kb_search` / `ticket_lookup`) | Expose KB + ticket tools over Model Context Protocol | 🚧 Planned (`mcp` dep present, not yet implemented) |
+| **MCP server** (`kb_search` / `ticket_lookup`) | Expose KB + ticket tools over Model Context Protocol | 🚧 Planned (dep removed until built — see docs/backlog.md) |
 | **SQLAlchemy Core data layer** | Migrate raw psycopg3 SQL → SQLAlchemy Core query builder behind the same Store Protocol | 🚧 Planned direction |
 
 ---
@@ -197,9 +197,9 @@ Decided end-state vs. current reality (kept honest on purpose):
 
 | Concern | Current | Decided direction |
 | --- | --- | --- |
-| Lint/format | Ruff (line-length 100, `select = ["F", "I"]`) | Ruff broad ruleset, wired into pre-commit |
+| Lint/format | Ruff (line-length 100, broad ruleset `E,F,I,B,UP,S,ASYNC,SIM,PTH,RUF`), wired into pre-commit | mypy-strict the remaining gap |
 | Types | mypy 1.13, lenient + `\|\| true` in CI | **mypy strict**, blocking |
-| Pre-commit | none | Ruff + mypy on commit |
+| Pre-commit | Ruff (lint+format) + mypy + import-linter + gitleaks (`.pre-commit-config.yaml`) | — |
 | Data layer | raw psycopg3, parameterized SQL, `AsyncConnectionPool` | **SQLAlchemy Core** (query builder, *not* the ORM) behind the unchanged Store Protocol |
 
 The SQLAlchemy-Core migration is intentionally scoped to live **behind `store/base.py`** so the web/graph layers don't change — the Protocol seam is what makes the swap safe.
@@ -245,7 +245,8 @@ vendor/agentkit/      # vendored fleet toolkit (config, auth, LLM client, db poo
 - [docs/decision-log.md](docs/decision-log.md) — business/scope pivots (widget-not-app, two roles, use LangGraph rather than a homemade orchestrator, provider-agnostic-later).
 - [docs/backlog.md](docs/backlog.md) — deliberately parked ideas, to prevent second fronts.
 
-> **ADRs:** ADR-0001..0005 are cited across the docs and code but the `docs/adr/` files are **not yet written**. Writing them up is a tracked task; until then the decision-log is the source of truth.
+- [docs/adr/](docs/adr/) — Architecture Decision Records (ADR-0001..0006): host-token auth, retriever protocol, model-tiering, guardrail-as-node, offline eval, SQLAlchemy-Core direction.
+- [docs/roadmap.md](docs/roadmap.md) — landed vs. next (mypy-strict, OTel spans, SQLAlchemy-Core, LLM-judge eval, mutation testing).
 
 ## License
 

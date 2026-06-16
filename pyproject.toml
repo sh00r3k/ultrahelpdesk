@@ -1,7 +1,7 @@
 [project]
 name = "helpdesk"
 version = "0.1.0"
-description = "Support-intelligence agent: LangGraph orchestration over a RAG knowledge base, with cost tracking, MCP, guardrails, and offline eval."
+description = "Support-intelligence agent: LangGraph orchestration over a RAG knowledge base, with cost tracking, guardrails, and offline eval."
 readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "Apache-2.0" }
@@ -14,15 +14,17 @@ dependencies = [
     "langgraph>=0.2",
     "fastapi>=0.115",
     "uvicorn[standard]>=0.32",
+    # SSE streaming for the widget/staff panels (api.py EventSourceResponse).
+    # Previously satisfied only transitively (via the now-removed mcp dep);
+    # declared explicitly so the import is backed by a real dependency.
+    "sse-starlette>=2.1",
     "pydantic>=2.9",
     "pydantic-settings>=2.6",
     "pyjwt>=2.9",
     "psycopg[binary]>=3.2",
     "pgvector>=0.3",
-    "pymupdf>=1.24",
     "opentelemetry-sdk>=1.27",
     "opentelemetry-api>=1.27",
-    "mcp>=1.0",
     "apscheduler>=3.10,<4",
     "slowapi>=0.1.9",
     "tenacity>=8.5",
@@ -61,6 +63,11 @@ dev = [
     "pytest-randomly>=3.15",
     "testcontainers>=4.7",
     "import-linter>=2.0",
+    "mutmut>=2.5",
+    # Test-only: the RS256 alg-confusion red-team tests forge real RSA keys.
+    # (The app itself only verifies HS256, so this is not a runtime dependency.)
+    # Previously satisfied transitively via the now-removed mcp dep.
+    "cryptography>=43",
 ]
 
 [tool.ruff]
@@ -69,14 +76,135 @@ target-version = "py312"
 extend-exclude = ["**/static/**", "**/templates/**", "frontend/**"]
 
 [tool.ruff.lint]
-select = ["F", "I"]
+# Broadened from the original ["F", "I"] to the production set: pyflakes,
+# import-sort, pycodestyle errors, bugbear, pyupgrade, flake8-bandit (security),
+# async smells, simplify, use-pathlib, and Ruff's own rules.
+select = ["E", "F", "I", "B", "UP", "S", "ASYNC", "SIM", "PTH", "RUF"]
+ignore = [
+    # B008: FastAPI deliberately calls Depends()/Query()/Path() in argument
+    # defaults — that is the framework's documented DI pattern, not a bug.
+    "B008",
+    # S104: binding 0.0.0.0 is intentional for a containerised service that
+    # serves behind its own reverse proxy/TLS (Dockerfile EXPOSE 8000).
+    "S104",
+    # E501: line length is enforced by `ruff format` (line-length=100); a few
+    # embedded JS string literals in widget.py legitimately exceed it.
+    "E501",
+    # RUF001/002/003: "ambiguous" Cyrillic/full-width/en-dash characters are
+    # intentional — Russian-language test fixtures and typographic dashes in
+    # docstrings/prose, not homoglyph attacks.
+    "RUF001",
+    "RUF002",
+    "RUF003",
+    # --- staged baseline (broadening landed last; ratchet these off as the ----
+    # --- owning modules are cleaned — see docs/roadmap.md "mypy-strict" track) -
+    # UP035/UP017/UP037: typing/datetime modernizations (collections.abc imports,
+    # datetime.UTC, redundant string annotations) — mechanical, behavior-neutral,
+    # cleaned per-module alongside the strict-typing pass.
+    "UP035",
+    "UP017",
+    "UP037",
+    # UP047: PEP 695 generic syntax for parse_structured/_parse_with_retry; a
+    # deliberate later migration (changes the public generic signature).
+    "UP047",
+    # B905: zip(strict=) — the call sites zip equal-length sequences by
+    # construction; tightening is queued with the typing pass.
+    "B905",
+    # SIM117: nested `with` blocks in the psycopg adapter read clearer than a
+    # single combined context; revisited with the SQLAlchemy-Core migration.
+    "SIM117",
+    # RUF100: several modules carry `# noqa: BLE001` for deliberate best-effort
+    # blind-except handlers; BLE is not yet in this select, so the directives
+    # read as "unused". Kept (not stripped) so enabling BLE later is a one-line
+    # select change — until then RUF100 must not flag them.
+    "RUF100",
+    # RUF022: `__all__` ordering is cosmetic; left to the owning modules.
+    "RUF022",
+    # RUF012/RUF059: ClassVar-mutable-default and unused-unpack patterns appear
+    # only in test scaffolding where they are harmless.
+    "RUF012",
+    "RUF059",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests use bare asserts (that is what pytest asserts on) and stand up fixtures
+# with hardcoded dev secrets/tokens — not production secret material.
+"tests/**" = ["S101", "S105", "S106", "S311"]
+# api.py: asserts narrow Optional types after the auth dependency has already
+# verified the tenant (invariants, not runtime validation); S106 is the dev
+# DEFAULT_TENANT seed wired only under the in-memory store (never use_pg_store).
+"src/ultrahelpdesk/api.py" = ["S101", "S106"]
+# config.py: dev_hmac_secret is an overridable in-memory-store-only dev default,
+# documented as never used under use_pg_store (SEC-04).
+"src/ultrahelpdesk/config.py" = ["S105"]
+# observability.py: a best-effort tracing shutdown that must never raise into
+# the request path; the swallowed exception is intentional.
+"src/ultrahelpdesk/observability.py" = ["S110"]
+# ratelimit.py: an assert documenting a wiring invariant (limiter attached).
+"src/ultrahelpdesk/ratelimit.py" = ["S101"]
+# store/pg.py builds a constant WHERE-clause fragment (no user data) into a few
+# aggregate queries (all values remain %s-bound, verified non-injectable) and
+# uses asserts to narrow row types after a fetch.
+"src/ultrahelpdesk/store/pg.py" = ["S608", "S101"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+addopts = "--strict-markers --strict-config"
+markers = [
+    "pg: integration tests that require a real Postgres+pgvector (testcontainers); deselected by default with -m 'not pg'",
+]
 
 [tool.mypy]
 python_version = "3.12"
 ignore_missing_imports = true
 namespace_packages = true
 explicit_package_bases = true
+
+[tool.coverage.run]
+branch = true
+relative_files = true
+parallel = true
+source = ["src/ultrahelpdesk"]
+# The fleet toolkit is vendored and ships its own test suite; do not measure it
+# here (it would dilute the gate and isn't owned by this repo).
+omit = [
+    "*/vendor/agentkit/*",
+    "src/ultrahelpdesk/widget.py",
+]
+
+[tool.coverage.report]
+exclude_lines = [
+    "pragma: no cover",
+    "if TYPE_CHECKING:",
+    "@(abc\\.)?abstractmethod",
+    "raise NotImplementedError",
+    "if __name__ == .__main__.:",
+    "\\.\\.\\.",
+]
+
+# --- architecture gate: keep the domain/pricing layer framework-free ----------
+# (ARCH-001/004) pricing.py and the domain types must not reach for any
+# framework/infra package; import-linter enforces it in CI + pre-commit.
+[tool.importlinter]
+root_package = "ultrahelpdesk"
+# fastapi/sqlalchemy/... are third-party; the analyser must follow imports into
+# external packages to prove the domain never reaches them.
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "Domain/pricing stays framework-free"
+type = "forbidden"
+source_modules = [
+    "ultrahelpdesk.pricing",
+    "ultrahelpdesk.schemas",
+]
+forbidden_modules = [
+    "fastapi",
+    "sqlalchemy",
+    "psycopg",
+    "anthropic",
+    "langgraph",
+    "agentkit",
+]
