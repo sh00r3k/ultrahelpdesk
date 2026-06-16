@@ -23,11 +23,13 @@ from typing import AsyncIterator, Awaitable, Callable
 import jwt
 from agentkit import get_logger
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ValidationError
 from sse_starlette.sse import EventSourceResponse
 
+from . import composition
 from .auth import AuthError, verify_host_token
 from .config import AIMode, settings
 from .events import (
@@ -41,17 +43,18 @@ from .events import (
 from .graph import build_graph, to_result
 from .ingest import SignatureError, ingest_webhook, verify_signature
 from .orchestrator import assert_transition
+from .ratelimit import install_rate_limiting
 from .schemas import (
     Message,
     Principal,
     Role,
-    Tenant,
     Ticket,
     TicketResult,
     TicketStatus,
     WebhookTicket,
 )
-from .store import InMemoryStore, PgStore, Store
+from .store import InMemoryStore as InMemoryStore  # re-exported for tests (api.InMemoryStore)
+from .store import PgStore, Store
 from .widget import EMBED_JS, demo_page
 
 # Built React/Vite/Tailwind SPA bundle (frontend/ -> here at build/deploy time).
@@ -62,17 +65,12 @@ from .widget import EMBED_JS, demo_page
 _STATIC_DIR = Path(__file__).parent / "static"
 
 # Module-level store so the TestClient + tests share one instance. In dev/tests
-# this is the seeded InMemoryStore (zero infra). In prod the lifespan below
-# REPLACES it with a PgStore(settings.database_url) and runs init_schema() once.
-# `store` is read through `get_store()`, so a swap here propagates everywhere.
-store: Store = InMemoryStore()
-DEFAULT_TENANT = Tenant(
-    id="acme",
-    name="Acme Inc",
-    hmac_secret="dev-secret-change-me-32-bytes-minimum!",
-    ai_mode=AIMode.off,
-)
-store.add_tenant(DEFAULT_TENANT)  # type: ignore[attr-defined]
+# the composition root returns a seeded InMemoryStore (zero infra); in prod the
+# lifespan below REPLACES it with a PgStore over the async pool. `store` is read
+# through `get_store()`, so a swap here propagates everywhere. The dev tenant +
+# its hmac secret are seeded inside composition (from settings, never a committed
+# literal, and never under Postgres) — SEC-04.
+store: Store = composition.build_store()
 
 
 @asynccontextmanager
@@ -100,7 +98,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
         async with pg_pool(settings) as pool:
             app.state.pool = pool
-            store = await PgStore.create(pool)
+            store = await composition.build_pg_store(pool, PgStore)
             if settings.run_scheduler:
                 from .scheduler import start_scheduler
 
@@ -120,7 +118,33 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             scheduler.shutdown(wait=False)
 
 
-app = FastAPI(title="ultrahelpdesk", version="0.1.0", lifespan=lifespan)
+# In a prod-like env (use_pg_store) the interactive docs + raw OpenAPI schema are
+# disabled — they leak the full route/schema surface to anonymous callers (F18).
+_prod = settings.use_pg_store
+app = FastAPI(
+    title="ultrahelpdesk",
+    version="0.1.0",
+    lifespan=lifespan,
+    docs_url=None if _prod else "/docs",
+    redoc_url=None if _prod else "/redoc",
+    openapi_url=None if _prod else "/openapi.json",
+)
+
+# The widget embeds cross-origin, so CORS is an explicit host-origin allowlist
+# (settings.cors_allow_origins) — NEVER "*" (F5). The dev default is an empty
+# list = same-origin only; prod pins the host app's origin(s).
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_allow_origins,
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["authorization", "content-type"],
+    allow_credentials=False,
+)
+
+# Rate limiting (SEC-05): wires the slowapi limiter + 429 handler + middleware.
+# Inert outside prod (build_limiter(enabled=use_pg_store)) so the suite is never
+# throttled and stays deterministic.
+install_rate_limiting(app, settings)
 
 
 @app.middleware("http")
