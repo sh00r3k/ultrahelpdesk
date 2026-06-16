@@ -165,15 +165,18 @@ def test_tenant_add_idempotent_keeps_existing_secret() -> None:
 
 def test_tenant_add_explicit_secret_wins() -> None:
     conn = _FakeConn(existing_secret="old")
+    # SEC-03: an explicitly-rotated secret must be >= 32 bytes (the provisioner
+    # rejects shorter ones); use a realistic strong key here.
+    rotated = "rotated-key-rotated-key-rotated-32b"
     _, secret = _provision_with_fake(
         conn,
         tenant_id="acme",
         name="Acme",
         ai_mode="autoresolve",
         kb_namespace=None,
-        hmac_secret="rotated-key",
+        hmac_secret=rotated,
     )
-    assert secret == "rotated-key"
+    assert secret == rotated
 
 
 def test_tenant_add_rejects_bad_ai_mode() -> None:

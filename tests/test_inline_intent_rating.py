@@ -131,9 +131,7 @@ async def test_open_ticket_draft_not_sent_as_user_turn(store):
     """draft_only invariant: the AI draft is an is_ai/author=ai message (posted out
     of band by the AI policy), and NO message is authored as the user by the AI.
     The user's own turn is the only non-ai message."""
-    ticket, _ = await store.create_ticket(
-        TENANT, subject="S", opened_by="u1", body="charge issue"
-    )
+    ticket, _ = await store.create_ticket(TENANT, subject="S", opened_by="u1", body="charge issue")
     await api._run_ai_policy(
         TENANT,
         ticket.id,

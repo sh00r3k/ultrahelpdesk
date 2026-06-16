@@ -50,7 +50,7 @@ async def test_ok_not_ok_rule(store):
     await _seed(store, T, "d", TicketStatus.resolved, rating=2)
     # resolved + rating 3 => neutral (neither)
     await _seed(store, T, "e", TicketStatus.resolved, rating=3)
-    s = (await tenant_stats(store, T))
+    s = await tenant_stats(store, T)
     assert s.total == 5
     # resolved/closed = a,b,d,e = 4 ; open = c
     assert s.resolution_rate == round(4 / 5, 4)
@@ -67,7 +67,7 @@ async def test_breakdowns(store):
     await _seed(store, T, "a", TicketStatus.open, category="billing", urgency="high")
     await _seed(store, T, "b", TicketStatus.open, category="billing", urgency="low")
     await _seed(store, T, "c", TicketStatus.resolved, category="technical", urgency="low")
-    s = (await tenant_stats(store, T))
+    s = await tenant_stats(store, T)
     assert s.by_category == {"billing": 2, "technical": 1}
     assert s.by_urgency == {"high": 1, "low": 2}
     assert s.by_status == {"open": 2, "resolved": 1}
@@ -76,7 +76,7 @@ async def test_breakdowns(store):
 async def test_avg_csat(store):
     await _seed(store, T, "a", TicketStatus.resolved, rating=4)
     await _seed(store, T, "b", TicketStatus.resolved, rating=2)
-    s = (await tenant_stats(store, T))
+    s = await tenant_stats(store, T)
     assert s.avg_csat == 3.0
 
 
@@ -86,14 +86,14 @@ async def test_no_ratings_csat_none(store):
 
 
 async def test_empty_tenant(store):
-    s = (await tenant_stats(store, T))
+    s = await tenant_stats(store, T)
     assert s.total == 0 and s.resolution_rate == 0.0 and s.ok == 0 and s.not_ok == 0
 
 
 async def test_fleet_combines_tenants(store):
     await _seed(store, T, "a", TicketStatus.open)
     await _seed(store, "other", "b", TicketStatus.resolved)
-    f = (await fleet_stats(store))
+    f = await fleet_stats(store)
     assert f.total == 2 and f.tenant is None
     assert (await tenant_stats(store, T)).total == 1
 

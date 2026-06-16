@@ -89,8 +89,13 @@ async def test_set_status_updates(store: InMemoryStore) -> None:
     assert (await store.get_ticket(T_A, ticket.id)).status == TicketStatus.pending_human
 
 
-async def test_add_message_and_set_status_on_missing_ticket_return_none(store: InMemoryStore) -> None:
-    assert await store.add_message(T_A, "nope", author_role=Role.user, author_sub="u1", body="x") is None
+async def test_add_message_and_set_status_on_missing_ticket_return_none(
+    store: InMemoryStore,
+) -> None:
+    assert (
+        await store.add_message(T_A, "nope", author_role=Role.user, author_sub="u1", body="x")
+        is None
+    )
     assert await store.set_status(T_A, "nope", TicketStatus.closed) is None
     assert await store.list_messages(T_A, "nope") == []
 
@@ -116,7 +121,9 @@ async def test_list_user_tickets_isolated(store: InMemoryStore) -> None:
     assert len(await store.list_user_tickets(T_B, "shared")) == 1
 
 
-async def test_add_message_cross_tenant_returns_none_and_does_not_mutate(store: InMemoryStore) -> None:
+async def test_add_message_cross_tenant_returns_none_and_does_not_mutate(
+    store: InMemoryStore,
+) -> None:
     ticket, _ = await store.create_ticket(T_A, subject="s", opened_by="u1", body="b")
     before = await store.list_messages(T_A, ticket.id)
     assert (
@@ -127,7 +134,9 @@ async def test_add_message_cross_tenant_returns_none_and_does_not_mutate(store: 
     assert await store.list_messages(T_B, ticket.id) == []  # B sees nothing
 
 
-async def test_set_status_cross_tenant_returns_none_and_does_not_mutate(store: InMemoryStore) -> None:
+async def test_set_status_cross_tenant_returns_none_and_does_not_mutate(
+    store: InMemoryStore,
+) -> None:
     ticket, _ = await store.create_ticket(T_A, subject="s", opened_by="u1", body="b")
     assert await store.set_status(T_B, ticket.id, TicketStatus.closed) is None
     still = await store.get_ticket(T_A, ticket.id)

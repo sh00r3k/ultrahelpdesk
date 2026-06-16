@@ -208,7 +208,9 @@ async def test_pgvector_ranks_by_cosine_scoped_to_namespace():
 
 async def test_pgvector_empty_query_returns_empty():
     conn = _FakeConn([], fake_embed, {})
-    r = PgVectorRetriever(pool=_FakePool(conn), tenant_id="t", kb_namespace="t", embedder=fake_embed)
+    r = PgVectorRetriever(
+        pool=_FakePool(conn), tenant_id="t", kb_namespace="t", embedder=fake_embed
+    )
     assert await r.search("   ") == []
 
 

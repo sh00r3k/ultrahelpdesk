@@ -172,7 +172,9 @@ async def test_store_list_user_tickets_same_sub_isolated(store: InMemoryStore) -
     assert await store.list_user_tickets(B, "shared") == []
 
 
-async def test_store_add_message_cross_tenant_returns_none_no_mutation(store: InMemoryStore) -> None:
+async def test_store_add_message_cross_tenant_returns_none_no_mutation(
+    store: InMemoryStore,
+) -> None:
     ticket, _ = await store.create_ticket(A, subject="s", opened_by="uA", body="b")
     before = len(await store.list_messages(A, ticket.id))
     res = await store.add_message(

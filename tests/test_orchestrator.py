@@ -182,7 +182,9 @@ def test_valid_transitions_table_matches_spec() -> None:
 async def _store_with_ticket(ai_mode: AIMode = AIMode.off) -> tuple[InMemoryStore, str]:
     store = InMemoryStore()
     store.add_tenant(Tenant(id="acme", name="Acme", hmac_secret="s", ai_mode=ai_mode))
-    ticket, _ = await store.create_ticket("acme", subject="Help", opened_by="user_1", body="initial")
+    ticket, _ = await store.create_ticket(
+        "acme", subject="Help", opened_by="user_1", body="initial"
+    )
     return store, ticket.id
 
 

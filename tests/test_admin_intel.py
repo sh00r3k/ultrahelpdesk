@@ -142,6 +142,7 @@ def test_admin_generate_then_get_insights(client, monkeypatch):
         return [[1.0, 0.0] for _ in texts]
 
     monkeypatch.setattr(ins, "_real_embed", _embed)
+
     async def _llm(system, user):
         return ins.Insights()
 
