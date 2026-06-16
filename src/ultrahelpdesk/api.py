@@ -18,7 +18,7 @@ import asyncio
 import json
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import AsyncIterator, Callable
+from typing import AsyncIterator, Awaitable, Callable
 
 import jwt
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
@@ -206,7 +206,7 @@ async def get_invoke(
     request: Request,
     s: Store = Depends(get_store),
     principal: Principal = Depends(current_principal),
-) -> Callable[[str], TicketResult]:
+) -> Callable[[str], Awaitable[TicketResult]]:
     """The graph invoker (text → TicketResult) injected into the orchestrator.
 
     Builds a TENANT-SCOPED graph so the live widget path grounds drafts in that
@@ -329,7 +329,7 @@ async def open_ticket(
     req: OpenTicketRequest,
     principal: Principal = Depends(require_role(Role.user)),
     s: Store = Depends(get_store),
-    invoke: Callable[[str], TicketResult] = Depends(get_invoke),
+    invoke: Callable[[str], Awaitable[TicketResult]] = Depends(get_invoke),
 ) -> TicketView:
     """Open a ticket (first message) and run the AI policy on that first message.
 
@@ -428,7 +428,7 @@ async def post_message(
     req: MessageRequest,
     principal: Principal = Depends(require_role(Role.user)),
     s: Store = Depends(get_store),
-    invoke: Callable[[str], TicketResult] = Depends(get_invoke),
+    invoke: Callable[[str], Awaitable[TicketResult]] = Depends(get_invoke),
 ) -> TicketView:
     """Send a message in the caller's OWN ticket; drives the AI policy.
 
@@ -1050,6 +1050,28 @@ async def manager_close(
 @app.get("/healthz")
 def healthz() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@app.get("/readyz")
+async def readyz() -> JSONResponse:
+    """Readiness: in prod, the async Postgres pool answers a trivial query; in
+    dev/in-memory there is no pool so the store is always ready. Shape mirrors
+    agentkit's readyz ({ready, checks}) so the dashboard + any proxy can use it.
+    503 when a dependency is down so it isn't routed to prematurely."""
+    checks: dict[str, bool] = {}
+    pool = getattr(app.state, "pool", None)
+    if pool is not None:
+        try:
+            async with pool.connection() as conn:
+                await conn.execute("SELECT 1")
+            checks["postgres"] = True
+        except Exception:  # noqa: BLE001 - readiness probe must not raise
+            checks["postgres"] = False
+    ready = all(checks.values())  # no checks (dev) -> ready
+    return JSONResponse(
+        status_code=200 if ready else 503,
+        content={"ready": ready, "checks": checks},
+    )
 
 
 @app.get("/metrics.json")
