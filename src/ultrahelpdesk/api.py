@@ -514,9 +514,7 @@ async def post_message(
                 store=s,
             )
         )
-    return TicketView(
-        ticket=ticket, messages=await s.list_messages(principal.tenant, ticket_id)
-    )
+    return TicketView(ticket=ticket, messages=await s.list_messages(principal.tenant, ticket_id))
 
 
 # --- realtime SSE streams -------------------------------------------------
@@ -1059,9 +1057,7 @@ async def manager_reply(
             _publish_status(principal.tenant, ticket_id, ticket.status)
     else:
         ticket = await s.get_ticket(principal.tenant, ticket_id) or ticket
-    return TicketView(
-        ticket=ticket, messages=await s.list_messages(principal.tenant, ticket_id)
-    )
+    return TicketView(ticket=ticket, messages=await s.list_messages(principal.tenant, ticket_id))
 
 
 @app.post("/tickets/{ticket_id}/close", response_model=Ticket)
