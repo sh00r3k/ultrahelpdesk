@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { LifeBuoy } from "lucide-react";
-import { api, Message, Ticket } from "./api";
+import { Clock, LifeBuoy, Plus } from "lucide-react";
+import { api, Message, Ticket, TicketStatus } from "./api";
 import { useSSE } from "./useSSE";
 import type { MessageEvent_, StatusEvent } from "./api";
 import { Button } from "./components/ui/Button";
@@ -46,28 +46,33 @@ function mdToHtml(src: string): string {
 // USER WIDGET — a self-contained support-chat panel. Full-page layout with the
 // same Tailwind theme tokens / spacing used across the app. The data wiring:
 //   * endpoints are the helpdesk REST surface (api.ts);
-//   * live updates use the helpdesk SSE thread (no polling);
+//   * live updates use the helpdesk SSE thread (no polling) — the per-ticket
+//     stream replays the full thread snapshot on (re)connect, so switching
+//     between tickets just re-points the stream (we clear messages first);
 //   * there is no bot auto-answer / escalation concept (draft_only reality), so
 //     no "call an operator" control is shown.
 export function Widget() {
+  const [tickets, setTickets] = useState<Ticket[]>([]);
+  // `ticket === null` is the "new ticket" composer — no thread selected.
   const [ticket, setTicket] = useState<Ticket | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
+  const [showHistory, setShowHistory] = useState(false);
   const endRef = useRef<HTMLDivElement | null>(null);
 
-  // On mount: pick the most recent open ticket (if any) so a returning user
-  // lands back in their live conversation. The SSE stream replays the full
-  // thread snapshot on connect, so we don't fetch messages here.
+  // On mount: load the user's tickets and land on the most-recent ACTIVE one
+  // (anything not `closed`). If there is no active ticket, we stay on the empty
+  // "new ticket" composer instead of resurfacing an old closed thread.
   const load = useCallback(async () => {
     try {
       const list = await api.myTickets();
+      setTickets(list);
       const active =
-        list.find((t) => t.status === "open" || t.status === "pending_human") ??
-        list[0] ??
-        null;
-      if (active) setTicket((prev) => prev ?? active);
+        [...list].filter(isActive).sort(byRecent)[0] ?? null;
+      // Only auto-select on the first load (when nothing is open yet).
+      setTicket((prev) => prev ?? active);
     } catch (e) {
       setErr((e as Error).message);
     }
@@ -80,8 +85,9 @@ export function Widget() {
     endRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
 
-  // Live thread: the snapshot replay reconciles by id; new operator messages +
-  // status changes stream in without polling.
+  // Live thread for the SELECTED ticket: the snapshot replay reconciles by id;
+  // new operator messages + status changes stream in without polling. Status
+  // events carry their own ticket_id, so the list stays in sync too.
   useSSE(ticket ? `/tickets/${ticket.id}/stream` : null, {
     message: (d) => {
       const m = (d as MessageEvent_).message;
@@ -90,10 +96,41 @@ export function Widget() {
       );
     },
     status: (d) => {
-      const s = (d as StatusEvent).status;
-      setTicket((prev) => (prev ? { ...prev, status: s } : prev));
+      const ev = d as StatusEvent;
+      setTicket((prev) =>
+        prev && prev.id === ev.ticket_id ? { ...prev, status: ev.status } : prev,
+      );
+      setTickets((prev) =>
+        prev.map((t) =>
+          t.id === ev.ticket_id ? { ...t, status: ev.status } : t,
+        ),
+      );
     },
   });
+
+  // Open a thread from the history list. Clear messages so the new stream's
+  // snapshot replay doesn't merge with the previous ticket's turns.
+  const openThread = (t: Ticket) => {
+    if (t.id === ticket?.id) return;
+    setErr("");
+    setMessages([]);
+    setShowHistory(false);
+    setTicket(t);
+  };
+
+  // Start a brand-new ticket: drop the thread + composer back to empty.
+  const newTicket = () => {
+    setErr("");
+    setMessages([]);
+    setText("");
+    setShowHistory(false);
+    setTicket(null);
+  };
+
+  // Merge a ticket into the local list (after open/reply/status), most-recent
+  // first, replacing any stale copy.
+  const upsert = (t: Ticket) =>
+    setTickets((prev) => [t, ...prev.filter((x) => x.id !== t.id)]);
 
   const send = async () => {
     const body = text.trim();
@@ -111,6 +148,7 @@ export function Widget() {
           : await api.openTicket(body.slice(0, 60), body);
       setTicket(view.ticket);
       setMessages(view.messages);
+      upsert(view.ticket);
       setText("");
     } catch (e) {
       setErr((e as Error).message);
@@ -130,10 +168,60 @@ export function Widget() {
           мгновенно; сложные передаём оператору.
         </p>
 
-        {ticket && (
+        {/* Toolbar: new ticket + history toggle */}
+        <div className="mb-3 flex items-center gap-2">
+          <Button
+            onClick={newTicket}
+            disabled={ticket === null}
+            className="inline-flex items-center gap-1.5 text-sm"
+          >
+            <Plus className="h-4 w-4" /> Новый тикет
+          </Button>
+          {tickets.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowHistory((v) => !v)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-content/15 px-3 py-1.5 text-sm text-content/70 transition hover:border-accent/40 hover:text-content"
+            >
+              <Clock className="h-4 w-4" /> История ({tickets.length})
+            </button>
+          )}
+        </div>
+
+        {/* History list — every past/active ticket, click to open its thread */}
+        {showHistory && tickets.length > 0 && (
+          <ul className="mb-4 flex flex-col gap-1 rounded-xl border border-content/10 bg-surface-elevated/30 p-1">
+            {[...tickets].sort(byRecent).map((t) => (
+              <li key={t.id}>
+                <button
+                  type="button"
+                  onClick={() => openThread(t)}
+                  className={`flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left text-sm transition hover:bg-surface-elevated/70 ${
+                    t.id === ticket?.id
+                      ? "bg-surface-elevated/70 text-content"
+                      : "text-content/80"
+                  }`}
+                >
+                  <span className="min-w-0 flex-1 truncate">
+                    {t.subject || "Без темы"}
+                  </span>
+                  <span className="shrink-0 text-[11px] text-content/50">
+                    {new Date(t.updated_at).toLocaleDateString("ru-RU")}
+                  </span>
+                  <StatusPill status={t.status} />
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+
+        {ticket ? (
           <div className="mb-3 inline-flex items-center gap-2 rounded-lg border border-content/10 bg-surface-elevated/40 px-3 py-1 text-xs text-content/70">
-            Обращение · {isOpen(ticket.status) ? "в работе" : "закрыто"}
-            {ticket.status === "pending_human" && " · ожидает оператора"}
+            {ticket.subject || "Обращение"} <StatusPill status={ticket.status} />
+          </div>
+        ) : (
+          <div className="mb-3 text-xs text-content/60">
+            Новое обращение — опишите вопрос ниже.
           </div>
         )}
 
@@ -203,7 +291,35 @@ export function Widget() {
   );
 }
 
-// Helpdesk statuses -> a binary "в работе"/"закрыто" pill.
-function isOpen(s: Ticket["status"]): boolean {
-  return s === "open" || s === "pending_human";
+// A ticket is "active" while it isn't terminally closed; closed threads live in
+// history only and never auto-resurface.
+function isActive(t: Ticket): boolean {
+  return t.status !== "closed";
+}
+
+// Most-recently-touched first.
+function byRecent(a: Ticket, b: Ticket): number {
+  return +new Date(b.updated_at) - +new Date(a.updated_at);
+}
+
+const STATUS_LABEL: Record<TicketStatus, string> = {
+  open: "в работе",
+  pending_human: "ожидает оператора",
+  resolved: "решён",
+  closed: "закрыт",
+};
+
+function StatusPill({ status }: { status: TicketStatus }) {
+  const active = status === "open" || status === "pending_human";
+  return (
+    <span
+      className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] ${
+        active
+          ? "bg-accent/15 text-accent"
+          : "bg-content/10 text-content/60"
+      }`}
+    >
+      {STATUS_LABEL[status]}
+    </span>
+  );
 }
