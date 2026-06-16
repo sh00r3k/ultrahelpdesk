@@ -1,0 +1,7 @@
+# Frontend: source is committed; node_modules and the built bundle are not.
+# The SPA is built in the Docker `frontend` stage into src/ultrahelpdesk/static.
+frontend/node_modules/
+frontend/.vite/
+
+# Built SPA artifact (emitted by `vite build`, served at /widget + /staff).
+src/ultrahelpdesk/static/

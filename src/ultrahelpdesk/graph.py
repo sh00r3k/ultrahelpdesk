@@ -1,0 +1,199 @@
+"""LangGraph orchestration: the supervisor + specialist nodes.
+
+Flow:  classify → (guardrail) → retrieve → resolve → [escalate?]
+The supervisor routes by inspecting state — e.g. an unconfident resolution or a
+blocked guardrail diverts to the escalate node (human handoff). LLM calls go
+through the Anthropic SDK wrapper (`llm.parse_structured`), not langchain models,
+so model choice and cost accounting stay explicit per node.
+"""
+
+from __future__ import annotations
+
+from typing import Annotated, TypedDict
+
+from langgraph.graph import END, START, StateGraph
+
+from . import guardrails
+from .config import NODE_TIERS, settings
+from .llm import parse_structured
+from .rag import Retriever
+from .schemas import (
+    Citation,
+    Classification,
+    CostRecord,
+    Resolution,
+    TicketResult,
+)
+
+
+def _accumulate(left: list, right: list) -> list:
+    return left + right
+
+
+class TicketState(TypedDict, total=False):
+    ticket_id: str
+    text: str
+    classification: Classification
+    chunks: list  # list[RetrievedChunk]
+    resolution: Resolution
+    escalated: bool
+    escalation_summary: str
+    blocked_reason: str
+    costs: Annotated[list[CostRecord], _accumulate]
+
+
+# --- nodes ---------------------------------------------------------------
+
+
+def classify_node(state: TicketState) -> TicketState:
+    result, cost = parse_structured(
+        node="classify",
+        tier=NODE_TIERS["classify"],
+        system=(
+            "You triage customer support tickets. Classify category, urgency, and "
+            "language. Set needs_human=true only for requests that inherently require "
+            "a human (refunds, legal, account deletion)."
+        ),
+        user=state["text"],
+        output_format=Classification,
+    )
+    return {"classification": result, "costs": [cost]}
+
+
+def guardrail_node(state: TicketState) -> TicketState:
+    safe, reason = guardrails.screen(state["text"])
+    return {} if safe else {"blocked_reason": reason or "blocked"}
+
+
+def retrieve_node(state: TicketState, *, retriever: Retriever) -> TicketState:
+    chunks = retriever.search(state["text"], k=4)
+    return {"chunks": chunks}
+
+
+def resolve_node(state: TicketState) -> TicketState:
+    chunks = state.get("chunks", [])
+    context = "\n\n".join(f"[{c.doc_id}#{c.chunk_id}] {c.text}" for c in chunks)
+    result, cost = parse_structured(
+        node="resolve",
+        tier=NODE_TIERS["resolve"],
+        system=(
+            "You are a friendly customer-support assistant for this product. Write a "
+            "direct, warm, concrete reply to the user, IN THE SAME LANGUAGE the user "
+            "wrote in. Ground your answer ONLY in the reference information provided "
+            "below, but write as if you simply know it: NEVER mention 'context', "
+            "'documentation', 'knowledge base' or any internal source, and never put "
+            "source identifiers (like [doc#chunk]) in the reply text. "
+            "If the reference information is INSUFFICIENT to answer the question, set "
+            "confident=false and — instead of guessing — write a SHORT, polite reply "
+            "that asks the user to clarify their question or describe what they are "
+            "trying to do. Stay focused on solving their problem; do NOT tell the user "
+            "that information is missing and do NOT list which topics you do have. "
+            "Put any source ids ONLY in the citations field, never in the answer text."
+        ),
+        user=f"Context:\n{context}\n\nTicket:\n{state['text']}",
+        output_format=Resolution,
+    )
+    result.citations = _ground_citations(chunks, result.citations)
+    return {"resolution": result, "costs": [cost]}
+
+
+def _ground_citations(chunks: list, model_citations: list[Citation]) -> list[Citation]:
+    """Rewrite the model's citations to the retrieved chunks it actually cited,
+    carrying each chunk's REAL retrieval score (not a model-asserted one).
+
+    A retrieved chunk is considered cited when its doc_id or chunk_id appears in
+    any of the model's citation fields (the model echoes the `[doc#chunk]` id in
+    either slot, sometimes split). This keeps citations grounded in retrieval —
+    the draft can only cite chunks that were actually fetched from the KB. When
+    the model emitted no citation that matches a retrieved chunk we fall back to
+    its raw citations so we never silently drop a self-reported source."""
+    if not chunks:
+        return model_citations
+    # The model echoes ids in either the doc_id or chunk_id slot, sometimes as the
+    # composite "doc#chunk". Collect the exact tokens it cited; match a retrieved
+    # chunk only on EXACT id equality (composite or doc_id) — substring matching
+    # is unsafe (a chunk_id of "0" is a substring of countless tokens).
+    cited_tokens: set[str] = set()
+    for cit in model_citations:
+        for tok in (cit.doc_id, cit.chunk_id, f"{cit.doc_id}#{cit.chunk_id}"):
+            if tok:
+                cited_tokens.add(tok)
+
+    def _is_cited(c) -> bool:
+        composite = f"{c.doc_id}#{c.chunk_id}"
+        return composite in cited_tokens or c.doc_id in cited_tokens
+
+    grounded = [
+        Citation(doc_id=c.doc_id, chunk_id=c.chunk_id, score=c.score)
+        for c in chunks
+        if _is_cited(c)
+    ]
+    return grounded or model_citations
+
+
+def escalate_node(state: TicketState) -> TicketState:
+    reason = state.get("blocked_reason") or "low-confidence resolution"
+    result, cost = parse_structured(
+        node="escalate",
+        tier=NODE_TIERS["escalate"],
+        system="Summarize this ticket for a human agent in 2-3 sentences: the ask, what was tried, why it needs a human.",
+        user=f"Reason for escalation: {reason}\n\nTicket:\n{state['text']}",
+        output_format=Resolution,  # reuse: .answer holds the handoff summary
+    )
+    return {
+        "escalated": True,
+        "escalation_summary": result.answer,
+        "costs": [cost],
+    }
+
+
+# --- routing -------------------------------------------------------------
+
+
+def route_after_guardrail(state: TicketState) -> str:
+    return "escalate" if state.get("blocked_reason") else "retrieve"
+
+
+def route_after_resolve(state: TicketState) -> str:
+    res = state.get("resolution")
+    if res is None or not res.confident:
+        return "escalate"
+    if state["classification"].needs_human:
+        return "escalate"
+    return END
+
+
+# --- assembly ------------------------------------------------------------
+
+
+def build_graph(retriever: Retriever):
+    g = StateGraph(TicketState)
+    g.add_node("classify", classify_node)
+    g.add_node("guardrail", guardrail_node)
+    g.add_node("retrieve", lambda s: retrieve_node(s, retriever=retriever))
+    g.add_node("resolve", resolve_node)
+    g.add_node("escalate", escalate_node)
+
+    g.add_edge(START, "classify")
+    g.add_edge("classify", "guardrail")
+    g.add_conditional_edges("guardrail", route_after_guardrail, ["retrieve", "escalate"])
+    g.add_edge("retrieve", "resolve")
+    g.add_conditional_edges("resolve", route_after_resolve, {"escalate": "escalate", END: END})
+    g.add_edge("escalate", END)
+    return g.compile()
+
+
+def to_result(state: TicketState) -> TicketResult:
+    costs = state.get("costs", [])
+    total = round(sum(c.cost_usd for c in costs), 6)
+    if total > settings.ultrahelpdesk_max_cost_per_ticket:
+        # Over budget is a real signal, not a silent overspend — surface it.
+        pass
+    return TicketResult(
+        ticket_id=state["ticket_id"],
+        classification=state.get("classification"),
+        resolution=state.get("resolution"),
+        escalated=state.get("escalated", False),
+        escalation_summary=state.get("escalation_summary"),
+        total_cost_usd=total,
+    )

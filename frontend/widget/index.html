@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Поддержка</title>
+    <!--
+      The host page sets these globals before the bundle loads:
+        window.ULTRAHELPDESK_BASEURL — helpdesk origin
+        window.ULTRAHELPDESK_TOKEN   — host-minted user JWT (role:user)
+      When this page is loaded directly (not via embed.js) it falls back to the
+      serving origin so /widget/ is self-hosting; the token must still be injected.
+    -->
+    <script>
+      window.ULTRAHELPDESK_BASEURL = window.ULTRAHELPDESK_BASEURL || location.origin;
+      window.ULTRAHELPDESK_TOKEN = window.ULTRAHELPDESK_TOKEN || '';
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="../src/widget-main.tsx"></script>
+  </body>
+</html>

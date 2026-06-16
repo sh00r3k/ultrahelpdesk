@@ -1,0 +1,56 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Dark theme tokens for the support UI. */
+:root {
+  --surface: 11 13 16;
+  --surface-elevated: 20 24 29;
+  --surface-muted: 15 19 24;
+  --content: 230 232 235;
+  --content-muted: 154 163 173;
+  --accent: 110 231 183;
+  --accent-secondary: 52 211 153;
+  --border: 34 42 49;
+  --error: 248 113 113;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: rgb(var(--surface));
+  color: rgb(var(--content));
+  font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+}
+
+@layer utilities {
+  .scrollbar-thin {
+    scrollbar-width: thin;
+    scrollbar-color: rgb(var(--border) / 0.8) transparent;
+  }
+
+  .scrollbar-thin::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  .scrollbar-thin::-webkit-scrollbar-thumb {
+    @apply rounded-full bg-border/80;
+  }
+}
+
+/* Button component classes backing the <Button> component. */
+@layer components {
+  .btn-primary {
+    @apply inline-flex items-center justify-center gap-2 rounded-xl bg-accent px-4 py-2.5 text-sm font-semibold text-zinc-950 shadow-lg shadow-accent/20 transition-colors hover:bg-accent-secondary disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
+  .btn-ghost {
+    @apply inline-flex items-center justify-center gap-2 rounded-xl border border-border/60 bg-transparent px-3 py-2 text-sm text-content-muted transition-colors hover:border-accent/40 hover:bg-surface-elevated/40 hover:text-content;
+  }
+}

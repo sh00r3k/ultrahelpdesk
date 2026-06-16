@@ -1,0 +1,67 @@
+[project]
+name = "helpdesk"
+version = "0.1.0"
+description = "Support-intelligence agent: LangGraph orchestration over a RAG knowledge base, with cost tracking, MCP, guardrails, and offline eval."
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "Apache-2.0" }
+dependencies = [
+    "anthropic>=0.49",
+    "openai>=1.40",
+    "langgraph>=0.2",
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "pydantic>=2.9",
+    "pydantic-settings>=2.6",
+    "pyjwt>=2.9",
+    "psycopg[binary]>=3.2",
+    "pgvector>=0.3",
+    "pymupdf>=1.24",
+    "opentelemetry-sdk>=1.27",
+    "opentelemetry-api>=1.27",
+    "mcp>=1.0",
+    "apscheduler>=3.10,<4",
+    # Langfuse tracing is OPTIONAL (off unless LANGFUSE_ENABLED=true). Pinned <3:
+    # the 3.x SDK targets the Langfuse v3 server and is incompatible with v2.
+    "langfuse>=2.50,<3",
+]
+
+[project.scripts]
+helpdesk = "ultrahelpdesk.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ultrahelpdesk"]
+# A built SPA (src/ultrahelpdesk/static) is optional and .gitignored; force-
+# include it as a build artifact when present so the wheel ships the widget.
+artifacts = ["src/ultrahelpdesk/static/**"]
+
+# --- standalone tooling (self-contained repo; no workspace root) --------------
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    "asgi-lifespan>=2.1",
+    "ruff>=0.7",
+    "mypy>=1.13",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = ["**/static/**", "**/templates/**", "frontend/**"]
+
+[tool.ruff.lint]
+select = ["F", "I"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+
+[tool.mypy]
+python_version = "3.12"
+ignore_missing_imports = true
+namespace_packages = true
+explicit_package_bases = true

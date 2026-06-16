@@ -1,0 +1,19 @@
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+dist/
+build/
+.git/
+.env
+.env.*
+tests/
+# Frontend: ship source only; node_modules + any local build are rebuilt in the
+# node stage of the Dockerfile. (The built bundle lands in src/.../static there.)
+frontend/node_modules/
+frontend/.vite/
+src/ultrahelpdesk/static/
