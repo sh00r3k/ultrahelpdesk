@@ -50,14 +50,14 @@ class InMemoryStore:
         return t
 
     # --- tenants -----------------------------------------------------------
-    def get_tenant(self, tenant_id: str) -> Tenant | None:
+    async def get_tenant(self, tenant_id: str) -> Tenant | None:
         return self._tenants.get(tenant_id)
 
-    def list_tenants(self) -> list[Tenant]:
+    async def list_tenants(self) -> list[Tenant]:
         return sorted(self._tenants.values(), key=lambda t: t.id)
 
     # --- tickets -----------------------------------------------------------
-    def create_ticket(
+    async def create_ticket(
         self, tenant: str, *, subject: str, opened_by: str, body: str
     ) -> tuple[Ticket, Message]:
         now = _now()
@@ -83,17 +83,17 @@ class InMemoryStore:
         self._messages[ticket.id] = [msg]
         return ticket, msg
 
-    def get_ticket(self, tenant: str, ticket_id: str) -> Ticket | None:
+    async def get_ticket(self, tenant: str, ticket_id: str) -> Ticket | None:
         return self._owned(tenant, ticket_id)
 
-    def list_tickets(self, tenant: str, *, status: TicketStatus | None = None) -> list[Ticket]:
+    async def list_tickets(self, tenant: str, *, status: TicketStatus | None = None) -> list[Ticket]:
         out = [t for t in self._tickets.values() if t.tenant_id == tenant]
         if status is not None:
             out = [t for t in out if t.status == status]
         out.sort(key=lambda t: t.created_at)
         return out
 
-    def ticket_overview(self, limit: int = 10) -> dict:
+    async def ticket_overview(self, limit: int = 10) -> dict:
         counts: dict[str, int] = {}
         for t in self._tickets.values():
             counts[t.status.value] = counts.get(t.status.value, 0) + 1
@@ -118,13 +118,13 @@ class InMemoryStore:
             ],
         }
 
-    def list_user_tickets(self, tenant: str, sub: str) -> list[Ticket]:
+    async def list_user_tickets(self, tenant: str, sub: str) -> list[Ticket]:
         out = [t for t in self._tickets.values() if t.tenant_id == tenant and t.opened_by == sub]
         out.sort(key=lambda t: t.created_at)
         return out
 
     # --- messages ----------------------------------------------------------
-    def add_message(
+    async def add_message(
         self,
         tenant: str,
         ticket_id: str,
@@ -151,13 +151,13 @@ class InMemoryStore:
         self._tickets[ticket_id] = ticket.model_copy(update={"updated_at": msg.created_at})
         return msg
 
-    def list_messages(self, tenant: str, ticket_id: str) -> list[Message]:
+    async def list_messages(self, tenant: str, ticket_id: str) -> list[Message]:
         if self._owned(tenant, ticket_id) is None:
             return []
         return list(self._messages.get(ticket_id, []))
 
     # --- status ------------------------------------------------------------
-    def set_status(self, tenant: str, ticket_id: str, status: TicketStatus) -> Ticket | None:
+    async def set_status(self, tenant: str, ticket_id: str, status: TicketStatus) -> Ticket | None:
         ticket = self._owned(tenant, ticket_id)
         if ticket is None:
             return None
@@ -166,7 +166,7 @@ class InMemoryStore:
         return updated
 
     # --- support-intelligence ----------------------------------------------
-    def upsert_external_ticket(
+    async def upsert_external_ticket(
         self,
         tenant: str,
         *,
@@ -249,7 +249,7 @@ class InMemoryStore:
             self._messages.setdefault(ticket.id, [])
         return ticket
 
-    def list_tickets_for_analysis(
+    async def list_tickets_for_analysis(
         self, tenant: str, *, only_unclassified: bool = False
     ) -> list[Ticket]:
         out = [t for t in self._tickets.values() if t.tenant_id == tenant]
@@ -258,7 +258,7 @@ class InMemoryStore:
         out.sort(key=lambda t: t.created_at)
         return out
 
-    def set_intent_and_draft(
+    async def set_intent_and_draft(
         self,
         tenant: str,
         ticket_id: str,
@@ -284,7 +284,7 @@ class InMemoryStore:
         self._tickets[ticket_id] = updated
         return updated
 
-    def ticket_stats(self, tenant: str | None = None) -> dict:
+    async def ticket_stats(self, tenant: str | None = None) -> dict:
         tickets = [t for t in self._tickets.values() if tenant is None or t.tenant_id == tenant]
         by_status: dict[str, int] = {}
         by_category: dict[str, int] = {}
@@ -316,11 +316,11 @@ class InMemoryStore:
             "not_ok": not_ok,
         }
 
-    def save_report(self, report: SupportReport) -> SupportReport:
+    async def save_report(self, report: SupportReport) -> SupportReport:
         self._reports[report.id] = report
         return report
 
-    def get_latest_report(self, tenant: str, scope: str = "tenant") -> SupportReport | None:
+    async def get_latest_report(self, tenant: str, scope: str = "tenant") -> SupportReport | None:
         candidates = [
             r for r in self._reports.values() if r.tenant_id == tenant and r.scope == scope
         ]
@@ -328,13 +328,13 @@ class InMemoryStore:
             return None
         return max(candidates, key=lambda r: r.created_at)
 
-    def list_reports(self, tenant: str, *, limit: int = 20) -> list[SupportReport]:
+    async def list_reports(self, tenant: str, *, limit: int = 20) -> list[SupportReport]:
         out = [r for r in self._reports.values() if r.tenant_id == tenant]
         out.sort(key=lambda r: r.created_at, reverse=True)
         return out[:limit]
 
     # --- RAG knowledge base (mirrors PgStore) ------------------------------
-    def upsert_kb_chunks(
+    async def upsert_kb_chunks(
         self,
         tenant: str,
         kb_namespace: str,
@@ -345,7 +345,7 @@ class InMemoryStore:
             self._kb[(tenant, kb_namespace, doc_id, chunk_id)] = (text, list(embedding))
         return len(rows)
 
-    def kb_stats(self, tenant: str | None = None) -> dict[str, int]:
+    async def kb_stats(self, tenant: str | None = None) -> dict[str, int]:
         counts: dict[str, int] = {}
         for t, ns, _doc, _chunk in self._kb:
             if tenant is not None and t != tenant:
@@ -353,5 +353,5 @@ class InMemoryStore:
             counts[ns] = counts.get(ns, 0) + 1
         return dict(sorted(counts.items()))
 
-    def kb_chunk_count(self) -> int:
+    async def kb_chunk_count(self) -> int:
         return len(self._kb)

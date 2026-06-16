@@ -75,7 +75,7 @@ store.add_tenant(DEFAULT_TENANT)  # type: ignore[attr-defined]
 
 
 @asynccontextmanager
-async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Prod-only store wiring (Plan 5 §1.3.1): swap InMemoryStore → PgStore.
 
     Guarded on `settings.use_pg_store` (APP_ENV=production) so the unit suite —
@@ -89,20 +89,29 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     # Bind the serving loop so write paths running in FastAPI's sync threadpool
     # can hop back onto it to publish SSE events (events.publish_threadsafe).
     hub.bind_loop(asyncio.get_running_loop())
-    if settings.use_pg_store:
-        pg = PgStore(settings.database_url)
-        pg.init_schema()
-        store = pg
-    # Background batch pipeline (scheduler.py): start an AsyncIOScheduler ONLY in a
-    # prod-like env. `settings.run_scheduler` is False under the unit suite (no
-    # APP_ENV), so the TestClient lifespan creates NO scheduler — the test reminder
-    # holds. We bind it to the (possibly swapped) `store` so the daily job runs
-    # analyze + insights against the live PgStore.
     scheduler = None
-    if settings.run_scheduler:
-        from .scheduler import start_scheduler
+    if settings.use_pg_store:
+        # Prod: open the shared async Postgres pool (agentkit.db.pg_pool) for the
+        # process lifetime, build the PgStore against it (creating the schema once),
+        # and rebind the module-level `store`. The pool is exposed on app.state so
+        # the live get_invoke can hand it to the tenant retriever.
+        from agentkit.db import pg_pool
 
-        scheduler = start_scheduler(store)
+        async with pg_pool(settings) as pool:
+            app.state.pool = pool
+            store = await PgStore.create(pool)
+            if settings.run_scheduler:
+                from .scheduler import start_scheduler
+
+                scheduler = start_scheduler(store, pool=pool)
+            try:
+                yield
+            finally:
+                if scheduler is not None:
+                    scheduler.shutdown(wait=False)
+        return
+    # Dev/tests: in-memory store, no pool, no scheduler.
+    app.state.pool = None
     try:
         yield
     finally:
@@ -132,18 +141,37 @@ async def _metrics_middleware(request: Request, call_next):
 
 
 class _StoreSecrets:
-    """TenantSecrets adapter: reads each tenant's hmac_secret from the store.
+    """TenantSecrets adapter over a PRE-RESOLVED {tenant_id: hmac_secret} map.
 
-    Auth must look up the verifying key by `iss` (= tenant id); routing it through
-    the same store keeps tenant registration in one place.
+    Auth must look up the verifying key by `iss` (= tenant id). The store's
+    get_tenant is now async, but verify_host_token (auth.py) is a pure sync
+    function — so the calling dependency awaits the tenant lookup up front and
+    hands this sync adapter the already-fetched secret(s). Routing it through the
+    same store keeps tenant registration in one place.
     """
 
-    def __init__(self, store: Store) -> None:
-        self._store = store
+    def __init__(self, secrets: dict[str, str | None]) -> None:
+        self._secrets = secrets
 
     def secret_for(self, tenant_id: str) -> str | None:
-        tenant = self._store.get_tenant(tenant_id)
-        return tenant.hmac_secret if tenant else None
+        return self._secrets.get(tenant_id)
+
+
+async def _store_secrets_for_token(s: Store, token: str) -> _StoreSecrets:
+    """Resolve the verifying secret for a token's (unverified) `iss` from the store.
+
+    We read the `iss` claim WITHOUT verifying (auth.py re-reads + verifies it), use
+    it to await the tenant's hmac_secret, and wrap it in the sync _StoreSecrets
+    adapter verify_host_token expects. An unknown/malformed token yields an empty
+    map → verify_host_token raises 'unknown tenant', same as before."""
+    try:
+        iss = jwt.decode(token, options={"verify_signature": False}).get("iss")
+    except jwt.InvalidTokenError:
+        return _StoreSecrets({})
+    if not iss or not isinstance(iss, str):
+        return _StoreSecrets({})
+    tenant = await s.get_tenant(iss)
+    return _StoreSecrets({iss: tenant.hmac_secret if tenant else None})
 
 
 # --- dependencies ---------------------------------------------------------
@@ -155,7 +183,7 @@ def get_store() -> Store:
     return store
 
 
-def current_principal(
+async def current_principal(
     s: Store = Depends(get_store),
     authorization: str | None = Header(default=None),
 ) -> Principal:
@@ -169,12 +197,13 @@ def current_principal(
         raise HTTPException(status_code=401, detail="missing bearer token")
     token = authorization[len("bearer ") :].strip()
     try:
-        return verify_host_token(token, _StoreSecrets(s))
+        return verify_host_token(token, await _store_secrets_for_token(s, token))
     except AuthError as exc:
         raise HTTPException(status_code=401, detail=str(exc)) from exc
 
 
-def get_invoke(
+async def get_invoke(
+    request: Request,
     s: Store = Depends(get_store),
     principal: Principal = Depends(current_principal),
 ) -> Callable[[str], TicketResult]:
@@ -182,19 +211,22 @@ def get_invoke(
 
     Builds a TENANT-SCOPED graph so the live widget path grounds drafts in that
     tenant's KB — PgVectorRetriever in prod (settings.use_pgvector), in-memory in
-    dev/tests. Tests override this dependency wholesale via dependency_overrides,
-    so the principal dependency added here is bypassed under TestClient.
+    dev/tests. The shared async DB pool (app.state.pool) is threaded into the
+    tenant retriever so its pgvector search runs against the process pool. Tests
+    override this dependency wholesale via dependency_overrides, so the principal
+    dependency added here is bypassed under TestClient.
     """
     from .rag.pg_retriever import tenant_retriever
 
-    tenant = s.get_tenant(principal.tenant)
+    tenant = await s.get_tenant(principal.tenant)
     kb_ns = tenant.kb_namespace if tenant else principal.tenant
-    graph = build_graph(tenant_retriever(principal.tenant, kb_ns))
+    pool = getattr(request.app.state, "pool", None)
+    graph = build_graph(tenant_retriever(principal.tenant, kb_ns, pool=pool))
 
-    def _invoke(text: str) -> TicketResult:
+    async def _invoke(text: str) -> TicketResult:
         from .observability import run_config
 
-        final = graph.invoke(
+        final = await graph.ainvoke(
             {"ticket_id": "tkt_inline", "text": text},
             config=run_config(
                 tenant=principal.tenant, ticket_id="tkt_inline", run_name="live-ticket"
@@ -293,7 +325,7 @@ class StaffTicketView(BaseModel):
 
 
 @app.post("/tickets", response_model=TicketView, status_code=201)
-def open_ticket(
+async def open_ticket(
     req: OpenTicketRequest,
     principal: Principal = Depends(require_role(Role.user)),
     s: Store = Depends(get_store),
@@ -305,9 +337,9 @@ def open_ticket(
     handle_user_message here (it would double-post the user turn). Instead we run
     decide() manually on the created ticket and post any AI draft + transition.
     """
-    tenant = s.get_tenant(principal.tenant)
+    tenant = await s.get_tenant(principal.tenant)
     assert tenant is not None  # token verified against this tenant's secret
-    ticket, opening_msg = s.create_ticket(
+    ticket, opening_msg = await s.create_ticket(
         principal.tenant,
         subject=req.subject,
         opened_by=principal.sub,
@@ -326,7 +358,7 @@ def open_ticket(
         # here rather than call handle_user_message to avoid re-posting req.body.
         from .orchestrator import decide, triage_fields  # local import: avoid cycle
 
-        result = invoke(req.body)
+        result = await invoke(req.body)
         decision = decide(tenant.ai_mode, result)
         # Inline triage persistence (Plan §2): stamp intent/urgency/category + the
         # draft onto the ticket row at open time so the staff console shows the
@@ -334,7 +366,7 @@ def open_ticket(
         triage = triage_fields(result)
         if triage is not None:
             intent, urgency, category = triage
-            updated_triage = s.set_intent_and_draft(
+            updated_triage = await s.set_intent_and_draft(
                 principal.tenant,
                 ticket.id,
                 intent=intent,
@@ -360,7 +392,7 @@ def open_ticket(
                 ),
             )
         if decision.post_ai_message and decision.ai_answer is not None:
-            ai_msg = s.add_message(
+            ai_msg = await s.add_message(
                 principal.tenant,
                 ticket.id,
                 author_role=Role.manager,
@@ -372,24 +404,26 @@ def open_ticket(
                 _publish_message(principal.tenant, ticket.id, ai_msg)
         if decision.new_status != ticket.status:
             assert_transition(ticket.status, decision.new_status)
-            updated = s.set_status(principal.tenant, ticket.id, decision.new_status)
+            updated = await s.set_status(principal.tenant, ticket.id, decision.new_status)
             if updated is not None:
                 ticket = updated
                 _publish_status(principal.tenant, ticket.id, ticket.status)
-    return TicketView(ticket=ticket, messages=s.list_messages(principal.tenant, ticket.id))
+    return TicketView(
+        ticket=ticket, messages=await s.list_messages(principal.tenant, ticket.id)
+    )
 
 
 @app.get("/tickets/mine", response_model=list[Ticket])
-def my_tickets(
+async def my_tickets(
     principal: Principal = Depends(require_role(Role.user)),
     s: Store = Depends(get_store),
 ) -> list[Ticket]:
     """List only the caller's own tickets within their tenant."""
-    return s.list_user_tickets(principal.tenant, principal.sub)
+    return await s.list_user_tickets(principal.tenant, principal.sub)
 
 
 @app.post("/tickets/{ticket_id}/messages", response_model=TicketView)
-def post_message(
+async def post_message(
     ticket_id: str,
     req: MessageRequest,
     principal: Principal = Depends(require_role(Role.user)),
@@ -401,17 +435,17 @@ def post_message(
     404 (not 403) if the ticket is missing, belongs to another tenant, or was
     opened by a different user — we never confirm a foreign ticket's existence.
     """
-    ticket = s.get_ticket(principal.tenant, ticket_id)
+    ticket = await s.get_ticket(principal.tenant, ticket_id)
     if ticket is None or ticket.opened_by != principal.sub:
         raise HTTPException(status_code=404, detail="ticket not found")
     if ticket.status is TicketStatus.closed:
         # `closed` is terminal (§2): a user reopens by opening a new ticket.
         raise HTTPException(status_code=409, detail="ticket is closed")
-    tenant = s.get_tenant(principal.tenant)
+    tenant = await s.get_tenant(principal.tenant)
     assert tenant is not None
-    before = s.list_messages(principal.tenant, ticket_id)
+    before = await s.list_messages(principal.tenant, ticket_id)
     prev_status = ticket.status
-    updated = handle_user_message(
+    updated = await handle_user_message(
         principal.tenant,
         ticket_id,
         req.body,
@@ -419,7 +453,7 @@ def post_message(
         ai_mode=tenant.ai_mode,
         invoke=invoke,
     )
-    after = s.list_messages(principal.tenant, ticket_id)
+    after = await s.list_messages(principal.tenant, ticket_id)
     # Realtime: stream the messages the orchestrator appended (user turn + any
     # AI draft) and the status transition, if it changed.
     _publish_new_messages_since(principal.tenant, ticket_id, before, after)
@@ -448,7 +482,7 @@ def post_message(
 # --- realtime SSE streams -------------------------------------------------
 
 
-def _sse_token_principal(s: Store, token: str | None) -> Principal:
+async def _sse_token_principal(s: Store, token: str | None) -> Principal:
     """Verify a host token passed to an SSE endpoint → Principal, else 401.
 
     EventSource (the browser SSE client) cannot set an Authorization header, so
@@ -457,7 +491,7 @@ def _sse_token_principal(s: Store, token: str | None) -> Principal:
     if not token:
         raise HTTPException(status_code=401, detail="missing token")
     try:
-        return verify_host_token(token, _StoreSecrets(s))
+        return verify_host_token(token, await _store_secrets_for_token(s, token))
     except AuthError as exc:
         raise HTTPException(status_code=401, detail=str(exc)) from exc
 
@@ -476,15 +510,15 @@ async def stream_ticket(
     stream first replays the current thread as `message` events (so a fresh
     EventSource is consistent), then tails the ticket channel until the client
     disconnects. A periodic comment keepalive prevents idle-proxy timeouts."""
-    principal = _sse_token_principal(s, access_token)
+    principal = await _sse_token_principal(s, access_token)
     if principal.role is not Role.user:
         raise HTTPException(status_code=403, detail="forbidden: wrong role")
-    ticket = s.get_ticket(principal.tenant, ticket_id)
+    ticket = await s.get_ticket(principal.tenant, ticket_id)
     if ticket is None or ticket.opened_by != principal.sub:
         raise HTTPException(status_code=404, detail="ticket not found")
 
     channel = ticket_channel(principal.tenant, ticket_id)
-    snapshot = s.list_messages(principal.tenant, ticket_id)
+    snapshot = await s.list_messages(principal.tenant, ticket_id)
 
     async def gen() -> AsyncIterator[dict]:
         # Initial snapshot so a (re)connecting client never misses prior turns.
@@ -511,7 +545,7 @@ async def stream_staff(
     analysis path attaches an AI draft, a `draft_ready` event lands here so the
     operator can review/send it. No snapshot replay — the console fetches the
     open-ticket list via GET /tickets on mount; the stream carries deltas."""
-    principal = _sse_token_principal(s, access_token)
+    principal = await _sse_token_principal(s, access_token)
     if principal.role is not Role.manager:
         raise HTTPException(status_code=403, detail="forbidden: wrong role")
 
@@ -550,9 +584,9 @@ def ops_guard(authorization: str | None = Header(default=None)) -> dict:
 
 
 @app.get("/admin/overview")
-def admin_overview(_: dict = Depends(ops_guard), s: Store = Depends(get_store)) -> dict:
+async def admin_overview(_: dict = Depends(ops_guard), s: Store = Depends(get_store)) -> dict:
     """Read-only cross-tenant ticket overview for the fleet dashboard."""
-    return s.ticket_overview()
+    return await s.ticket_overview()
 
 
 # --- fleet ops (cross-tenant, ticket operate) -----------------------------
@@ -569,7 +603,7 @@ def admin_overview(_: dict = Depends(ops_guard), s: Store = Depends(get_store)) 
 
 
 @app.get("/admin/tickets", response_model=list[Ticket])
-def admin_list_tickets(
+async def admin_list_tickets(
     _: dict = Depends(ops_guard),
     s: Store = Depends(get_store),
     tenant: str = Query(...),
@@ -581,11 +615,11 @@ def admin_list_tickets(
     classified (support-intel triage), so the dashboard renders badges + a
     'draft ready' marker without a second fetch. `tenant` is required and scopes
     every store call — an ops call never mixes tenants."""
-    return s.list_tickets(tenant, status=status)
+    return await s.list_tickets(tenant, status=status)
 
 
 @app.get("/admin/tickets/{tenant}/{ticket_id}", response_model=StaffTicketView)
-def admin_get_ticket_thread(
+async def admin_get_ticket_thread(
     tenant: str,
     ticket_id: str,
     _: dict = Depends(ops_guard),
@@ -595,12 +629,12 @@ def admin_get_ticket_thread(
     messages + current AI draft + intent/urgency/category triage. 404 when the
     ticket is missing or not in `{tenant}` (the path tenant scopes the lookup, so
     a wrong-tenant id reads as not-found — existence never leaks across tenants)."""
-    ticket = s.get_ticket(tenant, ticket_id)
+    ticket = await s.get_ticket(tenant, ticket_id)
     if ticket is None:
         raise HTTPException(status_code=404, detail="ticket not found")
     return StaffTicketView(
         ticket=ticket,
-        messages=s.list_messages(tenant, ticket_id),
+        messages=await s.list_messages(tenant, ticket_id),
         draft=ticket.draft,
         intent=ticket.intent,
         urgency=ticket.urgency,
@@ -609,7 +643,7 @@ def admin_get_ticket_thread(
 
 
 @app.post("/admin/tickets/{tenant}/{ticket_id}/reply", response_model=TicketView)
-def admin_reply(
+async def admin_reply(
     tenant: str,
     ticket_id: str,
     req: ReplyRequest,
@@ -625,11 +659,11 @@ def admin_reply(
     the ticket channel so any watcher (user widget / staff console) updates live.
     404 for a missing / wrong-tenant ticket. draft_only — this is a human send;
     no AI is invoked and nothing is auto-sent."""
-    ticket = s.get_ticket(tenant, ticket_id)
+    ticket = await s.get_ticket(tenant, ticket_id)
     if ticket is None:
         raise HTTPException(status_code=404, detail="ticket not found")
     author_sub = str(claims.get("sub") or "ops")
-    reply_msg = s.add_message(
+    reply_msg = await s.add_message(
         tenant,
         ticket_id,
         author_role=Role.manager,
@@ -641,17 +675,17 @@ def admin_reply(
         _publish_message(tenant, ticket_id, reply_msg)
     if ticket.status in (TicketStatus.open, TicketStatus.pending_human):
         assert_transition(ticket.status, TicketStatus.resolved)
-        updated = s.set_status(tenant, ticket_id, TicketStatus.resolved)
+        updated = await s.set_status(tenant, ticket_id, TicketStatus.resolved)
         if updated is not None:
             ticket = updated
             _publish_status(tenant, ticket_id, ticket.status)
     else:
-        ticket = s.get_ticket(tenant, ticket_id) or ticket
-    return TicketView(ticket=ticket, messages=s.list_messages(tenant, ticket_id))
+        ticket = await s.get_ticket(tenant, ticket_id) or ticket
+    return TicketView(ticket=ticket, messages=await s.list_messages(tenant, ticket_id))
 
 
 @app.post("/admin/tickets/{tenant}/{ticket_id}/close", response_model=Ticket)
-def admin_close(
+async def admin_close(
     tenant: str,
     ticket_id: str,
     _: dict = Depends(ops_guard),
@@ -666,7 +700,7 @@ def admin_close(
     NOTE: this is intentionally more permissive than the strict per-tenant
     `manager_close` (which still requires resolved → closed); the ops surface is
     the operator console, where closing a backlog ticket directly is expected."""
-    ticket = s.get_ticket(tenant, ticket_id)
+    ticket = await s.get_ticket(tenant, ticket_id)
     if ticket is None:
         raise HTTPException(status_code=404, detail="ticket not found")
     if ticket.status is TicketStatus.closed:
@@ -674,11 +708,11 @@ def admin_close(
     # Walk to resolved first when needed (open/pending_human → resolved is legal),
     # then resolved → closed — each a legal transition in the §2 state machine.
     if ticket.status in (TicketStatus.open, TicketStatus.pending_human):
-        resolved = s.set_status(tenant, ticket_id, TicketStatus.resolved)
+        resolved = await s.set_status(tenant, ticket_id, TicketStatus.resolved)
         if resolved is not None:
             ticket = resolved
             _publish_status(tenant, ticket_id, ticket.status)
-    updated = s.set_status(tenant, ticket_id, TicketStatus.closed)
+    updated = await s.set_status(tenant, ticket_id, TicketStatus.closed)
     if updated is not None:
         _publish_status(tenant, ticket_id, updated.status)
     return updated or ticket
@@ -702,7 +736,7 @@ async def webhook_tickets(
     401 unknown tenant / bad signature; 422 unparseable body; 200 {ingested, ticket_id}.
     """
     raw = await request.body()
-    t = s.get_tenant(tenant)
+    t = await s.get_tenant(tenant)
     if t is None:
         # Don't leak which tenants exist; same 401 shape as a bad signature.
         raise HTTPException(status_code=401, detail="unknown tenant or bad signature")
@@ -714,7 +748,7 @@ async def webhook_tickets(
         payload = WebhookTicket.model_validate_json(raw)
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=exc.errors()) from exc
-    ticket_id = ingest_webhook(s, tenant, payload)
+    ticket_id = await ingest_webhook(s, tenant, payload)
     return JSONResponse({"ingested": True, "ticket_id": ticket_id})
 
 
@@ -722,7 +756,7 @@ async def webhook_tickets(
 
 
 @app.get("/admin/stats")
-def admin_stats(
+async def admin_stats(
     _: dict = Depends(ops_guard),
     s: Store = Depends(get_store),
     tenant: str | None = Query(default=None),
@@ -730,18 +764,18 @@ def admin_stats(
     """ok/not-ok + breakdowns. ?tenant=<t> for one tenant, omit for the fleet."""
     from .stats import fleet_stats, tenant_stats
 
-    stats = tenant_stats(s, tenant) if tenant else fleet_stats(s)
+    stats = await tenant_stats(s, tenant) if tenant else await fleet_stats(s)
     return stats.model_dump()
 
 
 @app.get("/admin/insights")
-def admin_insights(
+async def admin_insights(
     _: dict = Depends(ops_guard),
     s: Store = Depends(get_store),
     tenant: str = Query(...),
 ) -> dict:
     """Latest persisted insights report for a tenant: {markdown, stats, created_at}."""
-    report = s.get_latest_report(tenant)
+    report = await s.get_latest_report(tenant)
     if report is None:
         raise HTTPException(status_code=404, detail="no report yet; POST /admin/insights/generate")
     return {
@@ -752,7 +786,7 @@ def admin_insights(
 
 
 @app.get("/admin/issues")
-def admin_issues(
+async def admin_issues(
     _: dict = Depends(ops_guard),
     s: Store = Depends(get_store),
     tenant: str = Query(...),
@@ -761,7 +795,7 @@ def admin_issues(
 
     Returns the `issues` array persisted in the report's stats — the migrated
     `support_dev_tasks` backlog the team acts on. 404 if no report exists yet."""
-    report = s.get_latest_report(tenant)
+    report = await s.get_latest_report(tenant)
     if report is None:
         raise HTTPException(status_code=404, detail="no report yet; POST /admin/insights/generate")
     return {
@@ -772,7 +806,8 @@ def admin_issues(
 
 
 @app.post("/admin/analyze")
-def admin_analyze(
+async def admin_analyze(
+    request: Request,
     _: dict = Depends(ops_guard),
     s: Store = Depends(get_store),
     tenant: str = Query(...),
@@ -780,12 +815,13 @@ def admin_analyze(
     """Run the draft+intent batch over a tenant's unclassified ingested tickets."""
     from .analysis import analyze_tenant
 
-    classified = analyze_tenant(s, tenant)
+    pool = getattr(request.app.state, "pool", None)
+    classified = await analyze_tenant(s, tenant, pool=pool)
     return {"tenant": tenant, "classified": classified}
 
 
 @app.post("/admin/insights/generate")
-def admin_generate_insights(
+async def admin_generate_insights(
     _: dict = Depends(ops_guard),
     s: Store = Depends(get_store),
     tenant: str = Query(...),
@@ -795,7 +831,7 @@ def admin_generate_insights(
     from .insights import generate_insights
 
     days = _parse_period_days(period)
-    report = generate_insights(s, tenant, period_days=days)
+    report = await generate_insights(s, tenant, period_days=days)
     return {
         "tenant": tenant,
         "report_id": report.id,
@@ -840,7 +876,7 @@ class KbIngestRequest(BaseModel):
 
 
 @app.post("/admin/kb/ingest")
-def admin_kb_ingest(
+async def admin_kb_ingest(
     req: KbIngestRequest,
     _: dict = Depends(ops_guard),
     s: Store = Depends(get_store),
@@ -855,20 +891,20 @@ def admin_kb_ingest(
     tenant = req.tenant or req.kb_namespace
     entries = [e.model_dump() for e in req.entries]
     try:
-        result = ingest_entries(s, tenant, req.kb_namespace, entries)
+        result = await ingest_entries(s, tenant, req.kb_namespace, entries)
     except Exception as exc:  # noqa: BLE001 - surface embed/DB failures as 502
         raise HTTPException(status_code=502, detail=f"kb ingest failed: {exc}") from exc
     return {"tenant": tenant, "kb_namespace": req.kb_namespace, **result}
 
 
 @app.get("/admin/kb/stats")
-def admin_kb_stats(
+async def admin_kb_stats(
     _: dict = Depends(ops_guard),
     s: Store = Depends(get_store),
     tenant: str | None = Query(default=None),
 ) -> dict:
     """Chunk count per kb_namespace. ?tenant=<t> to scope to one tenant."""
-    return {"namespaces": s.kb_stats(tenant)}
+    return {"namespaces": await s.kb_stats(tenant)}
 
 
 # --- support-intelligence: embeddable widget (frontend half) ---------------
@@ -917,17 +953,17 @@ def staff_index() -> HTMLResponse:
 
 
 @app.get("/tickets", response_model=list[Ticket])
-def list_all_tickets(
+async def list_all_tickets(
     principal: Principal = Depends(require_role(Role.manager)),
     s: Store = Depends(get_store),
     status: TicketStatus | None = Query(default=None),
 ) -> list[Ticket]:
     """List ALL of the tenant's tickets (manager view), optionally by status."""
-    return s.list_tickets(principal.tenant, status=status)
+    return await s.list_tickets(principal.tenant, status=status)
 
 
 @app.get("/tickets/{ticket_id}", response_model=StaffTicketView)
-def get_ticket_thread(
+async def get_ticket_thread(
     ticket_id: str,
     principal: Principal = Depends(require_role(Role.manager)),
     s: Store = Depends(get_store),
@@ -935,12 +971,12 @@ def get_ticket_thread(
     """Full thread for the staff console: ticket + messages + current AI draft +
     intent/urgency/category. 404 for a missing / foreign-tenant ticket so
     existence never leaks across tenants."""
-    ticket = s.get_ticket(principal.tenant, ticket_id)
+    ticket = await s.get_ticket(principal.tenant, ticket_id)
     if ticket is None:
         raise HTTPException(status_code=404, detail="ticket not found")
     return StaffTicketView(
         ticket=ticket,
-        messages=s.list_messages(principal.tenant, ticket_id),
+        messages=await s.list_messages(principal.tenant, ticket_id),
         draft=ticket.draft,
         intent=ticket.intent,
         urgency=ticket.urgency,
@@ -949,7 +985,7 @@ def get_ticket_thread(
 
 
 @app.post("/tickets/{ticket_id}/reply", response_model=TicketView)
-def manager_reply(
+async def manager_reply(
     ticket_id: str,
     req: ReplyRequest,
     principal: Principal = Depends(require_role(Role.manager)),
@@ -960,10 +996,10 @@ def manager_reply(
     A plain manager-authored message; sending an answer resolves a ticket that is
     open or awaiting a human. 404 for a foreign-tenant ticket.
     """
-    ticket = s.get_ticket(principal.tenant, ticket_id)
+    ticket = await s.get_ticket(principal.tenant, ticket_id)
     if ticket is None:
         raise HTTPException(status_code=404, detail="ticket not found")
-    reply_msg = s.add_message(
+    reply_msg = await s.add_message(
         principal.tenant,
         ticket_id,
         author_role=Role.manager,
@@ -977,17 +1013,19 @@ def manager_reply(
     # A human reply marks the ticket resolved when it was open/pending_human.
     if ticket.status in (TicketStatus.open, TicketStatus.pending_human):
         assert_transition(ticket.status, TicketStatus.resolved)
-        updated = s.set_status(principal.tenant, ticket_id, TicketStatus.resolved)
+        updated = await s.set_status(principal.tenant, ticket_id, TicketStatus.resolved)
         if updated is not None:
             ticket = updated
             _publish_status(principal.tenant, ticket_id, ticket.status)
     else:
-        ticket = s.get_ticket(principal.tenant, ticket_id) or ticket
-    return TicketView(ticket=ticket, messages=s.list_messages(principal.tenant, ticket_id))
+        ticket = await s.get_ticket(principal.tenant, ticket_id) or ticket
+    return TicketView(
+        ticket=ticket, messages=await s.list_messages(principal.tenant, ticket_id)
+    )
 
 
 @app.post("/tickets/{ticket_id}/close", response_model=Ticket)
-def manager_close(
+async def manager_close(
     ticket_id: str,
     principal: Principal = Depends(require_role(Role.manager)),
     s: Store = Depends(get_store),
@@ -996,14 +1034,14 @@ def manager_close(
 
     404 for a foreign-tenant ticket so existence never leaks across tenants.
     """
-    ticket = s.get_ticket(principal.tenant, ticket_id)
+    ticket = await s.get_ticket(principal.tenant, ticket_id)
     if ticket is None:
         raise HTTPException(status_code=404, detail="ticket not found")
     try:
         assert_transition(ticket.status, TicketStatus.closed)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    updated = s.set_status(principal.tenant, ticket_id, TicketStatus.closed)
+    updated = await s.set_status(principal.tenant, ticket_id, TicketStatus.closed)
     if updated is not None:
         _publish_status(principal.tenant, ticket_id, updated.status)
     return updated or ticket
@@ -1015,7 +1053,7 @@ def healthz() -> dict[str, str]:
 
 
 @app.get("/metrics.json")
-def metrics_json(s: Store = Depends(get_store)) -> dict:
+async def metrics_json(s: Store = Depends(get_store)) -> dict:
     """Lightweight scrape surface for the fleet monitor (PUBLIC, cheap).
 
     Mirrors the agentkit metrics idea but self-contained: in-process counters
@@ -1027,12 +1065,12 @@ def metrics_json(s: Store = Depends(get_store)) -> dict:
 
     snap = metrics.snapshot()
     try:
-        overview = s.ticket_overview()
+        overview = await s.ticket_overview()
         counts = overview.get("counts", {})
     except Exception:  # noqa: BLE001 - metrics must never 500 the scrape
         counts = {}
     try:
-        kb_chunks = s.kb_chunk_count()
+        kb_chunks = await s.kb_chunk_count()
     except Exception:  # noqa: BLE001
         kb_chunks = 0
     tickets = {

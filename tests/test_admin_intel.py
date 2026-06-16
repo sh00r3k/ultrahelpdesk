@@ -30,11 +30,11 @@ OPS = "ops-shared-fleet-secret-at-least-32-bytes!!"
 
 
 @pytest.fixture
-def store() -> InMemoryStore:
+async def store() -> InMemoryStore:
     s = InMemoryStore()
     s.add_tenant(Tenant(id=T, name="Acme", hmac_secret=SECRET, ai_mode=AIMode.draft_only))
     for i, st in enumerate([TicketStatus.open, TicketStatus.resolved, TicketStatus.closed]):
-        s.upsert_external_ticket(
+        await s.upsert_external_ticket(
             T,
             source=T,
             external_id=f"e{i}",
@@ -67,7 +67,7 @@ def _h(tok):
 
 
 def fake_invoke_dep(s=None):
-    def _invoke(text: str) -> TicketResult:
+    async def _invoke(text: str) -> TicketResult:
         return TicketResult(
             ticket_id="x",
             classification=Classification(
@@ -137,8 +137,14 @@ def test_admin_insights_404_before_generate(client):
 def test_admin_generate_then_get_insights(client, monkeypatch):
     import ultrahelpdesk.insights as ins
 
-    monkeypatch.setattr(ins, "_real_embed", lambda texts: [[1.0, 0.0] for _ in texts])
-    monkeypatch.setattr(ins, "_default_llm", lambda system, user: ins.Insights())
+    async def _embed(texts):
+        return [[1.0, 0.0] for _ in texts]
+
+    monkeypatch.setattr(ins, "_real_embed", _embed)
+    async def _llm(system, user):
+        return ins.Insights()
+
+    monkeypatch.setattr(ins, "_default_llm", _llm)
     r = client.post(f"/admin/insights/generate?tenant={T}&period=30d", headers=_h(_ops_token()))
     assert r.status_code == 200 and r.json()["report_id"]
     g = client.get(f"/admin/insights?tenant={T}", headers=_h(_ops_token()))

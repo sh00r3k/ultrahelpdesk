@@ -28,13 +28,13 @@ def _fake_cost(node: str) -> CostRecord:
     return CostRecord(node=node, model_id="m", input_tokens=1, output_tokens=1, cost_usd=0.0)
 
 
-def test_resolve_node_grounds_citations_to_retrieved_chunks(monkeypatch):
+async def test_resolve_node_grounds_citations_to_retrieved_chunks(monkeypatch):
     chunks = [
         RetrievedChunk("pw", "0", "Reset your password from account settings", score=0.91),
         RetrievedChunk("bill", "0", "Billing runs monthly", score=0.40),
     ]
 
-    def fake_parse(**kwargs):
+    async def fake_parse(**kwargs):
         # model cites the password chunk by its [doc#chunk] id, with a BOGUS score
         return (
             Resolution(
@@ -46,7 +46,7 @@ def test_resolve_node_grounds_citations_to_retrieved_chunks(monkeypatch):
         )
 
     monkeypatch.setattr(graph, "parse_structured", fake_parse)
-    out = graph.resolve_node({"text": "reset password", "chunks": chunks})
+    out = await graph.resolve_node({"text": "reset password", "chunks": chunks})
     res = out["resolution"]
     # Grounded: only the cited chunk, and its REAL retrieval score (0.91), not 0.1.
     assert len(res.citations) == 1
@@ -54,15 +54,15 @@ def test_resolve_node_grounds_citations_to_retrieved_chunks(monkeypatch):
     assert res.citations[0].score == 0.91
 
 
-def test_resolve_node_insufficient_context_is_unconfident(monkeypatch):
-    def fake_parse(**kwargs):
+async def test_resolve_node_insufficient_context_is_unconfident(monkeypatch):
+    async def fake_parse(**kwargs):
         return (
             Resolution(answer="I don't have enough info.", citations=[], confident=False),
             _fake_cost("resolve"),
         )
 
     monkeypatch.setattr(graph, "parse_structured", fake_parse)
-    out = graph.resolve_node({"text": "obscure question", "chunks": []})
+    out = await graph.resolve_node({"text": "obscure question", "chunks": []})
     assert out["resolution"].confident is False
 
 

@@ -44,25 +44,37 @@ def test_lifespan_dev_keeps_in_memory_store() -> None:
 
 
 def test_lifespan_prod_swaps_to_pg_store_and_inits_schema() -> None:
+    """Prod lifespan swaps InMemoryStore → an async PgStore built over the
+    agentkit pg_pool (both faked so no real Postgres is touched)."""
+    from contextlib import asynccontextmanager
+
     class FakePg:
-        def __init__(self, dsn: str) -> None:
-            self.dsn = dsn
+        def __init__(self, pool) -> None:
+            self.pool = pool
             self.inited = False
 
-        def init_schema(self) -> None:
-            self.inited = True
+        @classmethod
+        async def create(cls, pool):
+            store = cls(pool)
+            store.inited = True
+            return store
+
+    fake_pool = object()
+
+    @asynccontextmanager
+    async def fake_pg_pool(settings, **kw):
+        yield fake_pool
 
     original = api.store
     try:
         with (
             patch.object(api.settings, "app_env", "production"),
-            # database_url is now a computed property over db_dsn (agentkit base);
-            # patch the underlying field so the computed DSN follows.
             patch.object(api.settings, "db_dsn", "postgres://x@h/helpdesk"),
             # Isolate the STORE swap from the background scheduler: disable it so
             # this test doesn't spin a real AsyncIOScheduler (scheduler wiring has
             # its own dedicated suite, test_scheduler.py).
             patch.object(api.settings, "scheduler_enabled", False),
+            patch("agentkit.db.pg_pool", fake_pg_pool),
             patch.object(api, "PgStore", FakePg),
         ):
 
@@ -70,7 +82,7 @@ def test_lifespan_prod_swaps_to_pg_store_and_inits_schema() -> None:
                 async with api.lifespan(api.app):
                     assert isinstance(api.store, FakePg)
                     assert api.store.inited is True
-                    assert api.store.dsn == "postgres://x@h/helpdesk"
+                    assert api.store.pool is fake_pool
                     assert api.get_store() is api.store
 
             asyncio.run(run())
@@ -111,11 +123,9 @@ class _FakeConn:
 
 
 def _provision_with_fake(conn: _FakeConn, **kwargs):  # type: ignore[no-untyped-def]
-    # init_schema is a no-op (no DB); connect returns our fake.
-    with (
-        patch.object(cli.PgStore, "init_schema", lambda self: None),
-        patch("ultrahelpdesk.cli.psycopg.connect", return_value=conn),
-    ):
+    # connect returns our fake; _provision_tenant runs the (idempotent) DDL +
+    # upsert over it. No real DB and no PgStore involved.
+    with patch("ultrahelpdesk.cli.psycopg.connect", return_value=conn):
         return cli._provision_tenant("dsn", **kwargs)
 
 

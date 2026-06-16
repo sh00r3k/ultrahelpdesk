@@ -67,7 +67,7 @@ def _h(tok: str) -> dict[str, str]:
 _seed_counter = {"n": 0}
 
 
-def _seed_ticket(
+async def _seed_ticket(
     store: InMemoryStore,
     tenant: str,
     *,
@@ -80,7 +80,7 @@ def _seed_ticket(
     external_id is unique per call so multiple seeds in one tenant don't collide
     on the (tenant, source, external_id) idempotency key."""
     _seed_counter["n"] += 1
-    t = store.upsert_external_ticket(
+    t = await store.upsert_external_ticket(
         tenant,
         source=tenant,
         external_id=f"{tenant}-ext-{_seed_counter['n']}",
@@ -106,24 +106,24 @@ def test_admin_tickets_rejects_non_admin(client):
     assert client.get(f"/admin/tickets?tenant={T1}", headers=_h(tok)).status_code == 403
 
 
-def test_admin_tickets_manager_role_allowed(client, store):
-    _seed_ticket(store, T1)
+async def test_admin_tickets_manager_role_allowed(client, store):
+    await _seed_ticket(store, T1)
     tok = _ops_token(role="manager")
     assert client.get(f"/admin/tickets?tenant={T1}", headers=_h(tok)).status_code == 200
 
 
-def test_admin_thread_requires_ops(client, store):
-    tid = _seed_ticket(store, T1)
+async def test_admin_thread_requires_ops(client, store):
+    tid = await _seed_ticket(store, T1)
     assert client.get(f"/admin/tickets/{T1}/{tid}").status_code == 401
 
 
-def test_admin_reply_requires_ops(client, store):
-    tid = _seed_ticket(store, T1)
+async def test_admin_reply_requires_ops(client, store):
+    tid = await _seed_ticket(store, T1)
     assert client.post(f"/admin/tickets/{T1}/{tid}/reply", json={"body": "x"}).status_code == 401
 
 
-def test_admin_reply_rejects_non_admin(client, store):
-    tid = _seed_ticket(store, T1)
+async def test_admin_reply_rejects_non_admin(client, store):
+    tid = await _seed_ticket(store, T1)
     tok = _ops_token(role="user")
     r = client.post(f"/admin/tickets/{T1}/{tid}/reply", headers=_h(tok), json={"body": "x"})
     assert r.status_code == 403
@@ -132,9 +132,9 @@ def test_admin_reply_rejects_non_admin(client, store):
 # --- cross-tenant read -----------------------------------------------------
 
 
-def test_admin_list_tickets_scoped_to_tenant(client, store):
-    _seed_ticket(store, T1, subject="acme one")
-    _seed_ticket(store, T2, subject="llm one")
+async def test_admin_list_tickets_scoped_to_tenant(client, store):
+    await _seed_ticket(store, T1, subject="acme one")
+    await _seed_ticket(store, T2, subject="llm one")
     tok = _ops_token()
     rows = client.get(f"/admin/tickets?tenant={T1}", headers=_h(tok)).json()
     assert {r["subject"] for r in rows} == {"acme one"}
@@ -142,16 +142,16 @@ def test_admin_list_tickets_scoped_to_tenant(client, store):
     assert {r["subject"] for r in other} == {"llm one"}
 
 
-def test_admin_list_tickets_filter_by_status(client, store):
-    _seed_ticket(store, T1, status=TicketStatus.open, subject="open one")
-    _seed_ticket(store, T1, status=TicketStatus.resolved, subject="resolved one")
+async def test_admin_list_tickets_filter_by_status(client, store):
+    await _seed_ticket(store, T1, status=TicketStatus.open, subject="open one")
+    await _seed_ticket(store, T1, status=TicketStatus.resolved, subject="resolved one")
     tok = _ops_token()
     rows = client.get(f"/admin/tickets?tenant={T1}&status=open", headers=_h(tok)).json()
     assert [r["subject"] for r in rows] == ["open one"]
 
 
-def test_admin_list_rows_carry_triage_and_draft(client, store):
-    _seed_ticket(store, T1)
+async def test_admin_list_rows_carry_triage_and_draft(client, store):
+    await _seed_ticket(store, T1)
     tok = _ops_token()
     rows = client.get(f"/admin/tickets?tenant={T1}", headers=_h(tok)).json()
     row = rows[0]
@@ -160,8 +160,8 @@ def test_admin_list_rows_carry_triage_and_draft(client, store):
     assert row["classified"] is True
 
 
-def test_admin_thread_returns_full_view(client, store):
-    tid = _seed_ticket(store, T1)
+async def test_admin_thread_returns_full_view(client, store):
+    tid = await _seed_ticket(store, T1)
     tok = _ops_token()
     body = client.get(f"/admin/tickets/{T1}/{tid}", headers=_h(tok)).json()
     assert body["ticket"]["id"] == tid
@@ -170,8 +170,8 @@ def test_admin_thread_returns_full_view(client, store):
     assert len(body["messages"]) == 1
 
 
-def test_admin_thread_wrong_tenant_404(client, store):
-    tid = _seed_ticket(store, T1)
+async def test_admin_thread_wrong_tenant_404(client, store):
+    tid = await _seed_ticket(store, T1)
     tok = _ops_token()
     # Same ticket id, asked under the OTHER tenant → not found (no leak).
     assert client.get(f"/admin/tickets/{T2}/{tid}", headers=_h(tok)).status_code == 404
@@ -180,8 +180,8 @@ def test_admin_thread_wrong_tenant_404(client, store):
 # --- cross-tenant reply (human send, resolves) -----------------------------
 
 
-def test_admin_reply_resolves_and_author_is_ops_sub(client, store):
-    tid = _seed_ticket(store, T1, status=TicketStatus.pending_human)
+async def test_admin_reply_resolves_and_author_is_ops_sub(client, store):
+    tid = await _seed_ticket(store, T1, status=TicketStatus.pending_human)
     tok = _ops_token(sub="op-jane")
     r = client.post(f"/admin/tickets/{T1}/{tid}/reply", headers=_h(tok), json={"body": "fixed it"})
     assert r.status_code == 200
@@ -194,8 +194,8 @@ def test_admin_reply_resolves_and_author_is_ops_sub(client, store):
     assert last["author_sub"] == "op-jane"
 
 
-def test_admin_reply_sub_defaults_when_absent(client, store):
-    tid = _seed_ticket(store, T1)
+async def test_admin_reply_sub_defaults_when_absent(client, store):
+    tid = await _seed_ticket(store, T1)
     tok = _ops_token()  # no sub claim (matches the existing ops-token shape)
     data = client.post(
         f"/admin/tickets/{T1}/{tid}/reply", headers=_h(tok), json={"body": "ok"}
@@ -203,8 +203,8 @@ def test_admin_reply_sub_defaults_when_absent(client, store):
     assert data["messages"][-1]["author_sub"] == "ops"
 
 
-def test_admin_reply_open_ticket_resolves(client, store):
-    tid = _seed_ticket(store, T1, status=TicketStatus.open)
+async def test_admin_reply_open_ticket_resolves(client, store):
+    tid = await _seed_ticket(store, T1, status=TicketStatus.open)
     tok = _ops_token()
     data = client.post(
         f"/admin/tickets/{T1}/{tid}/reply", headers=_h(tok), json={"body": "done"}
@@ -212,17 +212,17 @@ def test_admin_reply_open_ticket_resolves(client, store):
     assert data["ticket"]["status"] == TicketStatus.resolved
 
 
-def test_admin_reply_cross_tenant(client, store):
+async def test_admin_reply_cross_tenant(client, store):
     """An ops caller replies into T2 without ever holding T2's HMAC secret."""
-    tid = _seed_ticket(store, T2, subject="llm ticket")
+    tid = await _seed_ticket(store, T2, subject="llm ticket")
     tok = _ops_token(sub="op")
     r = client.post(f"/admin/tickets/{T2}/{tid}/reply", headers=_h(tok), json={"body": "hi"})
     assert r.status_code == 200
     assert r.json()["ticket"]["status"] == TicketStatus.resolved
 
 
-def test_admin_reply_wrong_tenant_404(client, store):
-    tid = _seed_ticket(store, T1)
+async def test_admin_reply_wrong_tenant_404(client, store):
+    tid = await _seed_ticket(store, T1)
     tok = _ops_token()
     r = client.post(f"/admin/tickets/{T2}/{tid}/reply", headers=_h(tok), json={"body": "x"})
     assert r.status_code == 404
@@ -237,9 +237,9 @@ def test_admin_reply_emits_sse_message_and_status():
     api.store = s
     api.app.dependency_overrides[api.get_store] = lambda: s
     api.settings.ops_jwt_secret = OPS
-    tid = _seed_ticket(s, T1, status=TicketStatus.pending_human)
 
     async def scenario() -> list[dict]:
+        tid = await _seed_ticket(s, T1, status=TicketStatus.pending_human)
         hub.bind_loop(asyncio.get_running_loop())
         events: list[dict] = []
         sub = hub.subscribe(ticket_channel(T1, tid))
@@ -280,30 +280,30 @@ def test_admin_reply_emits_sse_message_and_status():
 # --- cross-tenant close ----------------------------------------------------
 
 
-def test_admin_close_resolved_ticket(client, store):
-    tid = _seed_ticket(store, T1, status=TicketStatus.resolved)
+async def test_admin_close_resolved_ticket(client, store):
+    tid = await _seed_ticket(store, T1, status=TicketStatus.resolved)
     tok = _ops_token()
     r = client.post(f"/admin/tickets/{T1}/{tid}/close", headers=_h(tok))
     assert r.status_code == 200 and r.json()["status"] == TicketStatus.closed
 
 
-def test_admin_close_open_ticket_force_closes(client, store):
+async def test_admin_close_open_ticket_force_closes(client, store):
     # Ops force-close: closing an OPEN ticket walks open → resolved → closed so the
     # operator console's "Close ticket" works without a prior reply (more permissive
     # than the strict per-tenant manager_close, which still 409s here).
-    tid = _seed_ticket(store, T1, status=TicketStatus.open)
+    tid = await _seed_ticket(store, T1, status=TicketStatus.open)
     tok = _ops_token()
     r = client.post(f"/admin/tickets/{T1}/{tid}/close", headers=_h(tok))
     assert r.status_code == 200 and r.json()["status"] == TicketStatus.closed
 
 
-def test_admin_close_requires_ops(client, store):
-    tid = _seed_ticket(store, T1, status=TicketStatus.resolved)
+async def test_admin_close_requires_ops(client, store):
+    tid = await _seed_ticket(store, T1, status=TicketStatus.resolved)
     assert client.post(f"/admin/tickets/{T1}/{tid}/close").status_code == 401
 
 
-def test_admin_close_wrong_tenant_404(client, store):
-    tid = _seed_ticket(store, T1, status=TicketStatus.resolved)
+async def test_admin_close_wrong_tenant_404(client, store):
+    tid = await _seed_ticket(store, T1, status=TicketStatus.resolved)
     tok = _ops_token()
     assert client.post(f"/admin/tickets/{T2}/{tid}/close", headers=_h(tok)).status_code == 404
 
@@ -311,10 +311,10 @@ def test_admin_close_wrong_tenant_404(client, store):
 # --- draft_only invariant --------------------------------------------------
 
 
-def test_reply_then_resolved_via_close_full_flow_no_ai_send(client, store):
+async def test_reply_then_resolved_via_close_full_flow_no_ai_send(client, store):
     """End-to-end: pending_human → ops reply (human, resolves) → ops close. At no
     point is an is_ai message appended by this path (the AI never auto-sends)."""
-    tid = _seed_ticket(store, T1, status=TicketStatus.pending_human)
+    tid = await _seed_ticket(store, T1, status=TicketStatus.pending_human)
     tok = _ops_token(sub="op")
     reply = client.post(
         f"/admin/tickets/{T1}/{tid}/reply", headers=_h(tok), json={"body": "human answer"}

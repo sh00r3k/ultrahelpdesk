@@ -51,7 +51,7 @@ def _fake_invoke(
     needs_human: bool = False,
     escalated: bool = False,
 ) -> object:
-    def _invoke(text: str) -> TicketResult:
+    async def _invoke(text: str) -> TicketResult:
         return TicketResult(
             ticket_id="tkt_fake",
             classification=Classification(

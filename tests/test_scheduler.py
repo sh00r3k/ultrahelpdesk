@@ -16,6 +16,14 @@ from ultrahelpdesk.schemas import SupportReport, Tenant
 from ultrahelpdesk.store import InMemoryStore
 
 
+async def _noop_kb(s, t):
+    return None
+
+
+async def _analyze5(s, t):
+    return 5
+
+
 @pytest.fixture
 def store() -> InMemoryStore:
     s = InMemoryStore()
@@ -56,16 +64,16 @@ def test_register_jobs_registers_daily_cron(store):
     assert sched.started is False
 
 
-def test_registered_job_callable_runs_batch(store):
+async def test_registered_job_callable_runs_batch(store):
     """The callable handed to add_job must drive the per-tenant batch with the
     injected fakes (no real analyze/insights)."""
     seen: dict[str, list[str]] = {"analyze": [], "insights": [], "kb": []}
 
-    def fake_analyze(s, tenant):
+    async def fake_analyze(s, tenant):
         seen["analyze"].append(tenant)
         return 3
 
-    def fake_insights(s, tenant, days):
+    async def fake_insights(s, tenant, days):
         seen["insights"].append(tenant)
         return SupportReport(
             id=f"rep-{tenant}",
@@ -78,13 +86,13 @@ def test_registered_job_callable_runs_batch(store):
             created_at=_dt(),
         )
 
-    def fake_kb(s, tenant):
+    async def fake_kb(s, tenant):
         seen["kb"].append(tenant)
 
     sched = _FakeScheduler()
     register_jobs(sched, store, analyze=fake_analyze, insights=fake_insights, kb_refresh=fake_kb)
     # Pull the registered callable and invoke it as APScheduler would.
-    sched.jobs[0]["func"]()
+    await sched.jobs[0]["func"]()
     assert sorted(seen["analyze"]) == ["acme", "demo"]
     assert sorted(seen["insights"]) == ["acme", "demo"]
     assert sorted(seen["kb"]) == ["acme", "demo"]  # kb-refresh hook ran per tenant
@@ -93,19 +101,19 @@ def test_registered_job_callable_runs_batch(store):
 # --- run_daily_batch behaviour --------------------------------------------
 
 
-def test_run_daily_batch_order_and_summary(store):
+async def test_run_daily_batch_order_and_summary(store):
     """kb_refresh → analyze → insights, in that order, per tenant; summary carries
     classified count + report id."""
     calls: list[str] = []
 
-    def fake_kb(s, tenant):
+    async def fake_kb(s, tenant):
         calls.append(f"kb:{tenant}")
 
-    def fake_analyze(s, tenant):
+    async def fake_analyze(s, tenant):
         calls.append(f"analyze:{tenant}")
         return 2
 
-    def fake_insights(s, tenant, days):
+    async def fake_insights(s, tenant, days):
         calls.append(f"insights:{tenant}")
         return SupportReport(
             id=f"r-{tenant}",
@@ -118,7 +126,7 @@ def test_run_daily_batch_order_and_summary(store):
             created_at=_dt(),
         )
 
-    summary = run_daily_batch(
+    summary = await run_daily_batch(
         store, analyze=fake_analyze, insights=fake_insights, kb_refresh=fake_kb
     )
     # list_tenants is ordered by id -> acme, demo
@@ -134,15 +142,15 @@ def test_run_daily_batch_order_and_summary(store):
     assert summary["demo"]["classified"] == 2
 
 
-def test_run_daily_batch_one_tenant_failure_isolated(store):
+async def test_run_daily_batch_one_tenant_failure_isolated(store):
     """A failing tenant is logged + recorded but does not abort the others."""
 
-    def fake_analyze(s, tenant):
+    async def fake_analyze(s, tenant):
         if tenant == "acme":
             raise RuntimeError("boom")
         return 1
 
-    def fake_insights(s, tenant, days):
+    async def fake_insights(s, tenant, days):
         return SupportReport(
             id=f"r-{tenant}",
             tenant_id=tenant,
@@ -154,20 +162,20 @@ def test_run_daily_batch_one_tenant_failure_isolated(store):
             created_at=_dt(),
         )
 
-    summary = run_daily_batch(
-        store, analyze=fake_analyze, insights=fake_insights, kb_refresh=lambda s, t: None
+    summary = await run_daily_batch(
+        store, analyze=fake_analyze, insights=fake_insights, kb_refresh=_noop_kb
     )
     assert summary["acme"]["error"] == "analyze_failed"
     assert summary["demo"]["classified"] == 1  # other tenant unaffected
 
 
-def test_run_daily_batch_kb_failure_does_not_block(store):
+async def test_run_daily_batch_kb_failure_does_not_block(store):
     """A KB-refresh failure must not stop analyze/insights for that tenant."""
 
-    def bad_kb(s, tenant):
+    async def bad_kb(s, tenant):
         raise RuntimeError("kb down")
 
-    def fake_insights(s, tenant, days):
+    async def fake_insights(s, tenant, days):
         return SupportReport(
             id=f"r-{tenant}",
             tenant_id=tenant,
@@ -179,8 +187,8 @@ def test_run_daily_batch_kb_failure_does_not_block(store):
             created_at=_dt(),
         )
 
-    summary = run_daily_batch(
-        store, analyze=lambda s, t: 5, insights=fake_insights, kb_refresh=bad_kb
+    summary = await run_daily_batch(
+        store, analyze=_analyze5, insights=fake_insights, kb_refresh=bad_kb
     )
     assert summary["acme"]["classified"] == 5
     assert "error" not in summary["acme"]
@@ -189,7 +197,7 @@ def test_run_daily_batch_kb_failure_does_not_block(store):
 # --- metrics wiring: real analyze/insights stamp the timestamps -----------
 
 
-def test_batch_feeds_metrics_timestamps(store):
+async def test_batch_feeds_metrics_timestamps(store):
     """run_daily_batch with the REAL analyze/insights (offline fakes for LLM via the
     graph not needed — analyze on an empty tenant still stamps mark_analyze, and
     generate_insights stamps mark_insights). Those are exactly what /metrics.json
@@ -198,7 +206,7 @@ def test_batch_feeds_metrics_timestamps(store):
     assert metrics.snapshot()["last_analyze_at"] is None
     assert metrics.snapshot()["last_insights_at"] is None
     # default analyze/insights: empty tenants => no LLM calls, but both stamp time.
-    run_daily_batch(store)
+    await run_daily_batch(store)
     snap = metrics.snapshot()
     assert snap["last_analyze_at"] is not None
     assert snap["last_insights_at"] is not None
@@ -242,20 +250,33 @@ def test_lifespan_dev_starts_no_scheduler():
 
 def test_lifespan_prod_starts_scheduler_and_shuts_down():
     """The prod lifespan starts the scheduler on enter and shuts it down on exit —
-    without instantiating a real AsyncIOScheduler (start_scheduler is faked)."""
+    without a real AsyncIOScheduler (start_scheduler faked) or a real DB (the
+    agentkit pg_pool + PgStore.create are faked so no Postgres is touched)."""
     import asyncio
+    from contextlib import asynccontextmanager
     from unittest.mock import MagicMock, patch
 
     from ultrahelpdesk import api
 
     fake_sched = MagicMock()
+    fake_pool = object()
+
+    @asynccontextmanager
+    async def fake_pg_pool(settings, **kw):
+        yield fake_pool
+
+    async def fake_create(pool):
+        assert pool is fake_pool
+        return _FakePg("dsn")
+
     original = api.store
     try:
         with (
             patch("ultrahelpdesk.scheduler.start_scheduler", return_value=fake_sched) as start,
+            patch("agentkit.db.pg_pool", fake_pg_pool),
+            patch.object(api.PgStore, "create", staticmethod(fake_create)),
             patch.object(api.settings, "app_env", "production"),
             patch.object(api.settings, "scheduler_enabled", True),
-            patch.object(api, "PgStore", lambda dsn: _FakePg(dsn)),
         ):
 
             async def run():

@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import inspect
 import logging
-from typing import Callable
+from typing import Awaitable, Callable
 
 from .events import draft_ready_event, hub, staff_channel
 from .rag import InMemoryRetriever, Retriever
@@ -40,7 +40,7 @@ def _intent_label(result: TicketResult) -> str:
 
 def _default_invoke(
     retriever: Retriever | None = None, *, tenant: str | None = None
-) -> Callable[..., TicketResult]:
+) -> Callable[..., Awaitable[TicketResult]]:
     """Build the real graph invoker (text → TicketResult). Imported lazily so
     importing this module never pulls in the LLM client in tests.
 
@@ -51,11 +51,11 @@ def _default_invoke(
 
     graph = build_graph(retriever or InMemoryRetriever())
 
-    def _invoke(text: str, ticket_id: str = "tkt_analysis") -> TicketResult:
+    async def _invoke(text: str, ticket_id: str = "tkt_analysis") -> TicketResult:
         from .observability import run_config
 
         return to_result(
-            graph.invoke(
+            await graph.ainvoke(
                 {"ticket_id": ticket_id, "text": text},
                 config=run_config(tenant=tenant, ticket_id=ticket_id, run_name="analysis-batch"),
             )
@@ -64,7 +64,9 @@ def _default_invoke(
     return _invoke
 
 
-def _run_invoke(run: Callable[..., TicketResult], text: str, ticket_id: str) -> TicketResult:
+async def _run_invoke(
+    run: Callable[..., Awaitable[TicketResult]], text: str, ticket_id: str
+) -> TicketResult:
     """Call the graph invoker, passing `ticket_id` only if it accepts a 2nd arg.
 
     The real default invoke takes (text, ticket_id) so its Langfuse trace is
@@ -82,34 +84,35 @@ def _run_invoke(run: Callable[..., TicketResult], text: str, ticket_id: str) -> 
         ) >= 2 or any(p.kind is p.VAR_POSITIONAL for p in params.values())
     except (TypeError, ValueError):
         accepts_two = False
-    return run(text, ticket_id) if accepts_two else run(text)
+    return await (run(text, ticket_id) if accepts_two else run(text))
 
 
-def _first_user_body(store: Store, tenant: str, ticket_id: str) -> str | None:
-    for m in store.list_messages(tenant, ticket_id):
+async def _first_user_body(store: Store, tenant: str, ticket_id: str) -> str | None:
+    for m in await store.list_messages(tenant, ticket_id):
         if m.author_role is Role.user and not m.is_ai:
             return m.body
     return None
 
 
-def _tenant_retriever(store: Store, tenant: str) -> Retriever:
+async def _tenant_retriever(store: Store, tenant: str, *, pool: object | None = None) -> Retriever:
     """Pick the retriever for a tenant's draft pass: pgvector KB in prod (scoped
     to the tenant's kb_namespace) or the in-memory lexical retriever in tests/dev.
     Reads the tenant's kb_namespace from the store so drafts are grounded in the
     right namespace (Plan 5 §1.3)."""
     from .rag.pg_retriever import tenant_retriever
 
-    t = store.get_tenant(tenant)
+    t = await store.get_tenant(tenant)
     ns = (t.kb_namespace if t else "") or tenant
-    return tenant_retriever(tenant, ns)
+    return tenant_retriever(tenant, ns, pool=pool)
 
 
-def analyze_tenant(
+async def analyze_tenant(
     store: Store,
     tenant: str,
     *,
-    invoke: Callable[[str], TicketResult] | None = None,
+    invoke: Callable[[str], Awaitable[TicketResult]] | None = None,
     limit: int = 200,
+    pool: object | None = None,
 ) -> int:
     """Classify+draft up to `limit` unclassified tickets for `tenant`.
 
@@ -123,18 +126,20 @@ def analyze_tenant(
     """
     # When no invoke is injected we build the real graph bound to this tenant so
     # the per-ticket Langfuse trace (if enabled) carries tenant + ticket_id.
-    run = invoke or _default_invoke(_tenant_retriever(store, tenant), tenant=tenant)
-    pending = store.list_tickets_for_analysis(tenant, only_unclassified=True)
+    run = invoke or _default_invoke(
+        await _tenant_retriever(store, tenant, pool=pool), tenant=tenant
+    )
+    pending = await store.list_tickets_for_analysis(tenant, only_unclassified=True)
     done = 0
     for ticket in pending[:limit]:
-        body = _first_user_body(store, tenant, ticket.id) or ticket.subject
+        body = await _first_user_body(store, tenant, ticket.id) or ticket.subject
         if not body or not body.strip():
             continue
         try:
             # The real default invoke accepts (text, ticket_id) so its trace is
             # tagged per ticket; an injected/fake invoke (tests) keeps the plain
             # (text)->TicketResult contract — fall back when it rejects ticket_id.
-            result = _run_invoke(run, body, ticket.id)
+            result = await _run_invoke(run, body, ticket.id)
         except Exception:  # one bad ticket must not abort the batch
             log.exception("analyze: graph failed for ticket %s", ticket.id)
             continue
@@ -147,7 +152,7 @@ def analyze_tenant(
         intent = _intent_label(result)
         urgency = cls.urgency.value if cls else "unknown"
         category = cls.category.value if cls else "other"
-        store.set_intent_and_draft(
+        await store.set_intent_and_draft(
             tenant,
             ticket.id,
             intent=intent,

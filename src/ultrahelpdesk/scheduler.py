@@ -24,7 +24,7 @@ a product user — there is no outbound user path anywhere in this module.
 from __future__ import annotations
 
 import logging
-from typing import Callable, Protocol
+from typing import Awaitable, Callable, Protocol
 
 from .config import settings
 from .store import Store
@@ -35,10 +35,11 @@ log = logging.getLogger("ultrahelpdesk.scheduler")
 # tenant's unclassified tickets (analysis.analyze_tenant); `InsightsFn` generates
 # + persists the report (insights.generate_insights). `KbRefreshFn` is the
 # KB-refresh hook — a place to re-seed/re-embed a tenant's KB before the analyze
-# pass grounds drafts against it (default: a no-op that just logs).
-AnalyzeFn = Callable[[Store, str], int]
-InsightsFn = Callable[[Store, str, int], object]
-KbRefreshFn = Callable[[Store, str], None]
+# pass grounds drafts against it (default: a no-op that just logs). All async —
+# the batch awaits them on the AsyncIOScheduler loop.
+AnalyzeFn = Callable[[Store, str], Awaitable[int]]
+InsightsFn = Callable[[Store, str, int], Awaitable[object]]
+KbRefreshFn = Callable[[Store, str], Awaitable[None]]
 
 # Stable APScheduler job id for the daily batch (one job fans out over tenants).
 DAILY_JOB_ID = "ultrahelpdesk.daily_batch"
@@ -53,19 +54,28 @@ class SchedulerLike(Protocol):
     def start(self) -> None: ...
 
 
-def _default_analyze(store: Store, tenant: str) -> int:
+def _make_default_analyze(pool: object | None = None) -> AnalyzeFn:
+    async def _default_analyze(store: Store, tenant: str) -> int:
+        from .analysis import analyze_tenant
+
+        return await analyze_tenant(store, tenant, pool=pool)
+
+    return _default_analyze
+
+
+async def _default_analyze(store: Store, tenant: str) -> int:
     from .analysis import analyze_tenant
 
-    return analyze_tenant(store, tenant)
+    return await analyze_tenant(store, tenant)
 
 
-def _default_insights(store: Store, tenant: str, period_days: int) -> object:
+async def _default_insights(store: Store, tenant: str, period_days: int) -> object:
     from .insights import generate_insights
 
-    return generate_insights(store, tenant, period_days=period_days)
+    return await generate_insights(store, tenant, period_days=period_days)
 
 
-def _default_kb_refresh(store: Store, tenant: str) -> None:
+async def _default_kb_refresh(store: Store, tenant: str) -> None:
     """KB-refresh hook. The prod deploy can point this at a re-seed/re-embed of the
     tenant's KB from its integration source (e.g. the llm-gateway FAQ export) so
     drafts are always grounded in the freshest KB. Default is a logged no-op — the
@@ -73,7 +83,7 @@ def _default_kb_refresh(store: Store, tenant: str) -> None:
     log.debug("kb-refresh hook (noop) for tenant=%s", tenant)
 
 
-def run_daily_batch(
+async def run_daily_batch(
     store: Store,
     *,
     analyze: AnalyzeFn = _default_analyze,
@@ -91,22 +101,22 @@ def run_daily_batch(
     """
     days = period_days if period_days is not None else settings.scheduler_insights_period_days
     summary: dict[str, dict] = {}
-    for tenant in store.list_tenants():
+    for tenant in await store.list_tenants():
         tid = tenant.id
         entry: dict = {}
         try:
-            kb_refresh(store, tid)
+            await kb_refresh(store, tid)
         except Exception:  # KB refresh failure must not block analyze/insights
             log.exception("daily batch: kb_refresh failed for tenant=%s", tid)
         try:
-            entry["classified"] = analyze(store, tid)
+            entry["classified"] = await analyze(store, tid)
         except Exception:
             log.exception("daily batch: analyze failed for tenant=%s", tid)
             entry["error"] = "analyze_failed"
             summary[tid] = entry
             continue
         try:
-            report = insights(store, tid, days)
+            report = await insights(store, tid, days)
             entry["report_id"] = getattr(report, "id", None)
         except Exception:
             log.exception("daily batch: insights failed for tenant=%s", tid)
@@ -120,9 +130,10 @@ def register_jobs(
     scheduler: SchedulerLike,
     store: Store,
     *,
-    analyze: AnalyzeFn = _default_analyze,
+    analyze: AnalyzeFn | None = None,
     insights: InsightsFn = _default_insights,
     kb_refresh: KbRefreshFn = _default_kb_refresh,
+    pool: object | None = None,
 ) -> SchedulerLike:
     """Register the daily batch job on `scheduler` (does NOT start it).
 
@@ -130,16 +141,21 @@ def register_jobs(
     job was registered (id/trigger/cron), and pull the registered callable to run
     it against an InMemoryStore with fake analyze/insights — verifying the wiring
     without APScheduler's event loop or any LLM/DB. The cron is built from
-    settings.scheduler_cron_hour/minute (default 03:00)."""
+    settings.scheduler_cron_hour/minute (default 03:00). The registered job is an
+    async coroutine function (AsyncIOScheduler awaits it on its loop). When a
+    shared DB `pool` is given the default analyze grounds drafts via pgvector."""
     from apscheduler.triggers.cron import CronTrigger  # type: ignore[import-untyped]
+
+    if analyze is None:
+        analyze = _make_default_analyze(pool) if pool is not None else _default_analyze
 
     trigger = CronTrigger(
         hour=settings.scheduler_cron_hour,
         minute=settings.scheduler_cron_minute,
     )
 
-    def _job() -> None:
-        run_daily_batch(store, analyze=analyze, insights=insights, kb_refresh=kb_refresh)
+    async def _job() -> None:
+        await run_daily_batch(store, analyze=analyze, insights=insights, kb_refresh=kb_refresh)
 
     scheduler.add_job(
         _job,
@@ -162,9 +178,10 @@ def register_jobs(
 def start_scheduler(
     store: Store,
     *,
-    analyze: AnalyzeFn = _default_analyze,
+    analyze: AnalyzeFn | None = None,
     insights: InsightsFn = _default_insights,
     kb_refresh: KbRefreshFn = _default_kb_refresh,
+    pool: object | None = None,
 ):
     """Build an AsyncIOScheduler, register the daily job, start it, and return it.
 
@@ -175,7 +192,9 @@ def start_scheduler(
     from apscheduler.schedulers.asyncio import AsyncIOScheduler  # type: ignore[import-untyped]
 
     scheduler = AsyncIOScheduler()
-    register_jobs(scheduler, store, analyze=analyze, insights=insights, kb_refresh=kb_refresh)
+    register_jobs(
+        scheduler, store, analyze=analyze, insights=insights, kb_refresh=kb_refresh, pool=pool
+    )
     scheduler.start()
     log.info("scheduler: started")
     return scheduler

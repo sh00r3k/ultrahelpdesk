@@ -21,7 +21,7 @@ class RetrievedChunk:
 
 
 class Retriever(Protocol):
-    def search(self, query: str, *, k: int = 4) -> list[RetrievedChunk]: ...
+    async def search(self, query: str, *, k: int = 4) -> list[RetrievedChunk]: ...
 
 
 def _tokens(s: str) -> set[str]:
@@ -37,7 +37,7 @@ class InMemoryRetriever:
     def add(self, doc_id: str, chunk_id: str, text: str) -> None:
         self.chunks.append(RetrievedChunk(doc_id, chunk_id, text, score=0.0))
 
-    def search(self, query: str, *, k: int = 4) -> list[RetrievedChunk]:
+    async def search(self, query: str, *, k: int = 4) -> list[RetrievedChunk]:
         q = _tokens(query)
         if not q:
             return []

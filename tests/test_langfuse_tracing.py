@@ -95,7 +95,7 @@ def test_handler_init_failure_degrades_to_none(monkeypatch):
 # --- live get_invoke path attaches a callback when enabled ----------------
 
 
-def test_get_invoke_passes_callback_into_graph_invoke(monkeypatch):
+async def test_get_invoke_passes_callback_into_graph_invoke(monkeypatch):
     """The live widget invoke (api.get_invoke) carries the callback in the graph
     config when enabled, and an empty config when disabled."""
     from ultrahelpdesk import api
@@ -109,10 +109,21 @@ def test_get_invoke_passes_callback_into_graph_invoke(monkeypatch):
     seen_config: dict = {}
 
     class FakeGraph:
-        def invoke(self, state, config=None):
+        async def ainvoke(self, state, config=None):
             seen_config["config"] = config
 
             return {"ticket_id": state["ticket_id"]}
+
+    class _FakeState:
+        pool = None
+
+    class _FakeApp:
+        state = _FakeState()
+
+    class _FakeRequest:
+        app = _FakeApp()
+
+    req = _FakeRequest()
 
     # Avoid building a real graph / retriever.
     monkeypatch.setattr(api, "build_graph", lambda retriever: FakeGraph())
@@ -123,23 +134,23 @@ def test_get_invoke_passes_callback_into_graph_invoke(monkeypatch):
     monkeypatch.setattr(settings, "langfuse_enabled", True)
     fake_handler = object()
     monkeypatch.setattr(observability, "callback_handler", lambda **kw: fake_handler)
-    invoke = api.get_invoke(s=s, principal=principal)
-    invoke("hello")
+    invoke = await api.get_invoke(request=req, s=s, principal=principal)
+    await invoke("hello")
     assert seen_config["config"]["callbacks"] == [fake_handler]
 
     # Disabled -> empty config, no callbacks.
     seen_config.clear()
     monkeypatch.setattr(settings, "langfuse_enabled", False)
     monkeypatch.setattr(observability, "callback_handler", lambda **kw: None)
-    invoke2 = api.get_invoke(s=s, principal=principal)
-    invoke2("hello")
+    invoke2 = await api.get_invoke(request=req, s=s, principal=principal)
+    await invoke2("hello")
     assert seen_config["config"] == {}
 
 
 # --- analysis batch default invoke attaches a callback when enabled -------
 
 
-def test_analysis_default_invoke_passes_callback(monkeypatch):
+async def test_analysis_default_invoke_passes_callback(monkeypatch):
     from ultrahelpdesk.schemas import (
         Category,
         Classification,
@@ -151,7 +162,7 @@ def test_analysis_default_invoke_passes_callback(monkeypatch):
     seen: dict = {}
 
     class FakeGraph:
-        def invoke(self, state, config=None):
+        async def ainvoke(self, state, config=None):
             seen["config"] = config
             seen["state"] = state
             return {}
@@ -176,7 +187,7 @@ def test_analysis_default_invoke_passes_callback(monkeypatch):
     monkeypatch.setattr(observability, "callback_handler", lambda **kw: sentinel)
 
     invoke = _REAL_DEFAULT_INVOKE(retriever=object(), tenant="acme")
-    invoke("some ticket text", "tkt_42")
+    await invoke("some ticket text", "tkt_42")
     assert seen["state"]["ticket_id"] == "tkt_42"
     assert seen["config"]["callbacks"] == [sentinel]
 
@@ -191,7 +202,7 @@ def test_trace_insights_llm_disabled_is_identity():
     assert observability.trace_insights_llm(llm, tenant="acme") is llm
 
 
-def test_trace_insights_llm_enabled_wraps_and_traces(monkeypatch):
+async def test_trace_insights_llm_enabled_wraps_and_traces(monkeypatch):
     monkeypatch.setattr(settings, "langfuse_enabled", True)
 
     calls: dict = {}
@@ -215,76 +226,82 @@ def test_trace_insights_llm_enabled_wraps_and_traces(monkeypatch):
     pkg.Langfuse = FakeLangfuse
     monkeypatch.setitem(sys.modules, "langfuse", pkg)
 
-    def llm(system, user):
+    async def llm(system, user):
         return f"answer:{user}"
 
     wrapped = observability.trace_insights_llm(llm, tenant="acme")
     assert wrapped is not llm
-    out = wrapped("SYS", "USR")
+    out = await wrapped("SYS", "USR")
     assert out == "answer:USR"
     assert calls["trace"]["name"] == "insights-llm"
     assert calls["trace"]["metadata"]["tenant"] == "acme"
     assert calls.get("flushed") is True
 
 
-# --- PRIMARY path: the langfuse.openai wrapper in llm.py ------------------
+# --- PRIMARY path: the helpdesk LLM seam is now agentkit.LLMClient --------
+# The helpdesk routes ALL structured calls through agentkit's async LLMClient
+# (llm.client()), built via LLMClient.from_settings(settings). The langfuse
+# client-class selection + trace kwargs live in agentkit (and are exercised by
+# agentkit's own suite); here we assert the helpdesk's contract: a lazily-cached
+# async LLMClient whose langfuse wiring is INHERITED from settings.
 
 
 def _reset_llm_client():
     _llm._client = None
 
 
-def test_llm_openai_class_disabled_is_plain_sdk(monkeypatch):
-    # Default: langfuse off -> the plain openai.OpenAI class is selected.
-    monkeypatch.setattr(settings, "langfuse_enabled", False)
-    assert _llm._openai_class() is openai.OpenAI
-    # No langfuse extras are attached to a call when disabled.
-    assert _llm._trace_kwargs() == {}
-
-
-def test_llm_client_disabled_builds_plain_client(monkeypatch):
+def test_llm_client_disabled_builds_plain_async_client(monkeypatch):
+    # Default: langfuse off -> the agentkit LLMClient's chat client is the plain
+    # async openai SDK, and no langfuse trace kwargs are attached.
     monkeypatch.setattr(settings, "langfuse_enabled", False)
     _reset_llm_client()
     try:
         c = _llm.client()
-        # The plain SDK client is an openai.OpenAI, NOT the langfuse subclass.
-        assert isinstance(c, openai.OpenAI)
-        assert type(c).__module__.startswith("openai")
+        from agentkit import LLMClient
+
+        assert isinstance(c, LLMClient)
+        assert isinstance(c.chat, openai.AsyncOpenAI)
+        assert type(c.chat).__module__.startswith("openai")
+        assert c.trace_kwargs == {}
     finally:
         _reset_llm_client()
 
 
-def test_llm_client_enabled_uses_langfuse_openai(monkeypatch):
-    # Enabled -> the client class comes from langfuse.openai and the call kwargs
-    # carry the agent metadata/tags so every chat/parse call is traced.
+def test_llm_client_is_cached(monkeypatch):
+    monkeypatch.setattr(settings, "langfuse_enabled", False)
+    _reset_llm_client()
+    try:
+        assert _llm.client() is _llm.client()  # process-wide singleton
+    finally:
+        _reset_llm_client()
+
+
+def test_llm_client_enabled_uses_langfuse_async_openai(monkeypatch):
+    # Enabled -> agentkit.from_settings selects langfuse.openai.AsyncOpenAI and
+    # attaches the agent metadata/tags so every chat/parse call is traced.
     monkeypatch.setattr(settings, "langfuse_enabled", True)
 
-    captured: dict = {}
-
-    class FakeLangfuseOpenAI:
+    class FakeLangfuseAsyncOpenAI:
         def __init__(self, **kwargs):
-            captured["init"] = kwargs
+            self.kwargs = kwargs
 
     fake_mod = types.ModuleType("langfuse.openai")
-    fake_mod.OpenAI = FakeLangfuseOpenAI
+    fake_mod.AsyncOpenAI = FakeLangfuseAsyncOpenAI
     monkeypatch.setitem(sys.modules, "langfuse.openai", fake_mod)
 
     _reset_llm_client()
     try:
-        assert _llm._openai_class() is FakeLangfuseOpenAI
         c = _llm.client()
-        assert isinstance(c, FakeLangfuseOpenAI)
-        kw = _llm._trace_kwargs()
-        assert kw["metadata"]["agent"] == "ultrahelpdesk"
-        assert "ultrahelpdesk" in kw["tags"]
+        assert isinstance(c.chat, FakeLangfuseAsyncOpenAI)
+        assert c.trace_kwargs["metadata"]["agent"] == "helpdesk"
+        assert "helpdesk" in c.trace_kwargs["tags"]
     finally:
         _reset_llm_client()
 
 
 def test_llm_enabled_degrades_to_plain_when_langfuse_openai_missing(monkeypatch):
-    # Enabled but the langfuse.openai integration import fails -> degrade to the
-    # plain SDK (no crash). We simulate the import failure by inserting a broken
-    # module whose attribute access raises on `OpenAI`.
+    # Enabled but the langfuse.openai integration import fails -> agentkit degrades
+    # to the plain async SDK (no crash).
     monkeypatch.setattr(settings, "langfuse_enabled", True)
 
     broken = types.ModuleType("langfuse.openai")
@@ -295,4 +312,10 @@ def test_llm_enabled_degrades_to_plain_when_langfuse_openai_missing(monkeypatch)
     broken.__getattr__ = _raise  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "langfuse.openai", broken)
 
-    assert _llm._openai_class() is openai.OpenAI
+    _reset_llm_client()
+    try:
+        c = _llm.client()
+        assert isinstance(c.chat, openai.AsyncOpenAI)
+        assert type(c.chat).__module__.startswith("openai")
+    finally:
+        _reset_llm_client()

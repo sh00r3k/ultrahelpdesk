@@ -12,9 +12,9 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from uuid import uuid4
 
-import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
+from psycopg_pool import AsyncConnectionPool
 
 from ..schemas import Message, Role, SupportReport, Tenant, Ticket, TicketStatus
 
@@ -108,25 +108,34 @@ def _id() -> str:
 
 
 class PgStore:
-    """psycopg3 Store. Pass a DSN; `init_schema` creates the 3 tables."""
+    """psycopg3 async Store over a shared AsyncConnectionPool.
 
-    def __init__(self, dsn: str) -> None:
-        self._dsn = dsn
+    Construct via :meth:`create` (awaits init_schema once). Each method borrows a
+    connection from the pool, sets dict_row, and awaits its queries — so the event
+    loop is never blocked. Mirrors the monitoring agent's IncidentStore shape.
+    """
 
-    def _conn(self) -> psycopg.Connection:
-        return psycopg.connect(self._dsn, row_factory=dict_row, autocommit=True)
+    def __init__(self, pool: AsyncConnectionPool) -> None:
+        self.pool = pool
 
-    def init_schema(self) -> None:
-        with self._conn() as conn:
-            conn.execute(DDL)
+    @classmethod
+    async def create(cls, pool: AsyncConnectionPool) -> "PgStore":
+        store = cls(pool)
+        await store.init_schema()
+        return store
+
+    async def init_schema(self) -> None:
+        async with self.pool.connection() as conn:
+            await conn.execute(DDL)
 
     # --- isolation gate ----------------------------------------------------
-    def _owned(self, conn: psycopg.Connection, tenant: str, ticket_id: str) -> Ticket | None:
+    async def _owned(self, conn, tenant: str, ticket_id: str) -> Ticket | None:
         """Single ownership check: a row is visible only with matching tenant_id."""
-        row = conn.execute(
+        cur = await conn.execute(
             "SELECT * FROM ticket WHERE id = %s AND tenant_id = %s",
             (ticket_id, tenant),
-        ).fetchone()
+        )
+        row = await cur.fetchone()
         return self._ticket(row) if row else None
 
     # --- row mappers -------------------------------------------------------
@@ -143,30 +152,34 @@ class PgStore:
         return Message(**row)
 
     # --- tenants -----------------------------------------------------------
-    def get_tenant(self, tenant_id: str) -> Tenant | None:
-        with self._conn() as conn:
-            row = conn.execute("SELECT * FROM tenant WHERE id = %s", (tenant_id,)).fetchone()
+    async def get_tenant(self, tenant_id: str) -> Tenant | None:
+        async with self.pool.connection() as conn:
+            conn.row_factory = dict_row
+            cur = await conn.execute("SELECT * FROM tenant WHERE id = %s", (tenant_id,))
+            row = await cur.fetchone()
             return self._tenant(row) if row else None
 
-    def list_tenants(self) -> list[Tenant]:
-        with self._conn() as conn:
-            rows = conn.execute("SELECT * FROM tenant ORDER BY id").fetchall()
+    async def list_tenants(self) -> list[Tenant]:
+        async with self.pool.connection() as conn:
+            conn.row_factory = dict_row
+            cur = await conn.execute("SELECT * FROM tenant ORDER BY id")
+            rows = await cur.fetchall()
             return [self._tenant(r) for r in rows]
 
     # --- tickets -----------------------------------------------------------
-    def create_ticket(
+    async def create_ticket(
         self, tenant: str, *, subject: str, opened_by: str, body: str
     ) -> tuple[Ticket, Message]:
         now = _now()
         tid, mid = _id(), _id()
-        with self._conn() as conn:
-            with conn.transaction():
-                conn.execute(
+        async with self.pool.connection() as conn:
+            async with conn.transaction():
+                await conn.execute(
                     "INSERT INTO ticket (id, tenant_id, subject, status, opened_by, created_at, updated_at)"
                     " VALUES (%s, %s, %s, %s, %s, %s, %s)",
                     (tid, tenant, subject, TicketStatus.open.value, opened_by, now, now),
                 )
-                conn.execute(
+                await conn.execute(
                     "INSERT INTO message (id, ticket_id, author_role, author_sub, body, is_ai, created_at)"
                     " VALUES (%s, %s, %s, %s, %s, %s, %s)",
                     (mid, tid, Role.user.value, opened_by, body, False, now),
@@ -191,47 +204,52 @@ class PgStore:
         )
         return ticket, msg
 
-    def ticket_overview(self, limit: int = 10) -> dict:
-        with self._conn() as conn:
-            counts = {
-                r["status"]: r["n"]
-                for r in conn.execute(
-                    "SELECT status, count(*) AS n FROM ticket GROUP BY status"
-                ).fetchall()
-            }
-            recent = conn.execute(
+    async def ticket_overview(self, limit: int = 10) -> dict:
+        async with self.pool.connection() as conn:
+            conn.row_factory = dict_row
+            cur = await conn.execute("SELECT status, count(*) AS n FROM ticket GROUP BY status")
+            counts = {r["status"]: r["n"] for r in await cur.fetchall()}
+            cur = await conn.execute(
                 "SELECT id, tenant_id, subject, status, opened_by, intent, urgency,"
                 "       external_category, draft, classified, updated_at FROM ticket"
                 " ORDER BY created_at DESC LIMIT %s",
                 (limit,),
-            ).fetchall()
+            )
+            recent = await cur.fetchall()
         return {"counts": counts, "recent": [dict(r) for r in recent]}
 
-    def get_ticket(self, tenant: str, ticket_id: str) -> Ticket | None:
-        with self._conn() as conn:
-            return self._owned(conn, tenant, ticket_id)
+    async def get_ticket(self, tenant: str, ticket_id: str) -> Ticket | None:
+        async with self.pool.connection() as conn:
+            conn.row_factory = dict_row
+            return await self._owned(conn, tenant, ticket_id)
 
-    def list_tickets(self, tenant: str, *, status: TicketStatus | None = None) -> list[Ticket]:
+    async def list_tickets(
+        self, tenant: str, *, status: TicketStatus | None = None
+    ) -> list[Ticket]:
         sql = "SELECT * FROM ticket WHERE tenant_id = %s"
         params: list[object] = [tenant]
         if status is not None:
             sql += " AND status = %s"
             params.append(status.value)
         sql += " ORDER BY created_at"
-        with self._conn() as conn:
-            rows = conn.execute(sql, tuple(params)).fetchall()
+        async with self.pool.connection() as conn:
+            conn.row_factory = dict_row
+            cur = await conn.execute(sql, tuple(params))
+            rows = await cur.fetchall()
             return [self._ticket(r) for r in rows]
 
-    def list_user_tickets(self, tenant: str, sub: str) -> list[Ticket]:
-        with self._conn() as conn:
-            rows = conn.execute(
+    async def list_user_tickets(self, tenant: str, sub: str) -> list[Ticket]:
+        async with self.pool.connection() as conn:
+            conn.row_factory = dict_row
+            cur = await conn.execute(
                 "SELECT * FROM ticket WHERE tenant_id = %s AND opened_by = %s ORDER BY created_at",
                 (tenant, sub),
-            ).fetchall()
+            )
+            rows = await cur.fetchall()
             return [self._ticket(r) for r in rows]
 
     # --- messages ----------------------------------------------------------
-    def add_message(
+    async def add_message(
         self,
         tenant: str,
         ticket_id: str,
@@ -243,16 +261,17 @@ class PgStore:
     ) -> Message | None:
         now = _now()
         mid = _id()
-        with self._conn() as conn:
-            if self._owned(conn, tenant, ticket_id) is None:
+        async with self.pool.connection() as conn:
+            conn.row_factory = dict_row
+            if await self._owned(conn, tenant, ticket_id) is None:
                 return None
-            with conn.transaction():
-                conn.execute(
+            async with conn.transaction():
+                await conn.execute(
                     "INSERT INTO message (id, ticket_id, author_role, author_sub, body, is_ai, created_at)"
                     " VALUES (%s, %s, %s, %s, %s, %s, %s)",
                     (mid, ticket_id, author_role.value, author_sub, body, is_ai, now),
                 )
-                conn.execute(
+                await conn.execute(
                     "UPDATE ticket SET updated_at = %s WHERE id = %s AND tenant_id = %s",
                     (now, ticket_id, tenant),
                 )
@@ -266,25 +285,31 @@ class PgStore:
             created_at=now,
         )
 
-    def list_messages(self, tenant: str, ticket_id: str) -> list[Message]:
-        with self._conn() as conn:
-            if self._owned(conn, tenant, ticket_id) is None:
+    async def list_messages(self, tenant: str, ticket_id: str) -> list[Message]:
+        async with self.pool.connection() as conn:
+            conn.row_factory = dict_row
+            if await self._owned(conn, tenant, ticket_id) is None:
                 return []
-            rows = conn.execute(
+            cur = await conn.execute(
                 "SELECT * FROM message WHERE ticket_id = %s ORDER BY created_at",
                 (ticket_id,),
-            ).fetchall()
+            )
+            rows = await cur.fetchall()
             return [self._message(r) for r in rows]
 
     # --- status ------------------------------------------------------------
-    def set_status(self, tenant: str, ticket_id: str, status: TicketStatus) -> Ticket | None:
+    async def set_status(
+        self, tenant: str, ticket_id: str, status: TicketStatus
+    ) -> Ticket | None:
         now = _now()
-        with self._conn() as conn:
-            row = conn.execute(
+        async with self.pool.connection() as conn:
+            conn.row_factory = dict_row
+            cur = await conn.execute(
                 "UPDATE ticket SET status = %s, updated_at = %s"
                 " WHERE id = %s AND tenant_id = %s RETURNING *",
                 (status.value, now, ticket_id, tenant),
-            ).fetchone()
+            )
+            row = await cur.fetchone()
             return self._ticket(row) if row else None
 
     # --- support-intelligence ----------------------------------------------
@@ -292,7 +317,7 @@ class PgStore:
     def _report(row: dict) -> SupportReport:
         return SupportReport(**row)
 
-    def upsert_external_ticket(
+    async def upsert_external_ticket(
         self,
         tenant: str,
         *,
@@ -314,11 +339,12 @@ class PgStore:
         now = _now()
         created = created_at or now
         updated = updated_at or now
-        with self._conn() as conn:
-            with conn.transaction():
+        async with self.pool.connection() as conn:
+            conn.row_factory = dict_row
+            async with conn.transaction():
                 # Idempotent upsert on the partial unique index. COALESCE keeps a
                 # previously-computed draft/classified flag unless a new one is passed.
-                row = conn.execute(
+                cur = await conn.execute(
                     """
                     INSERT INTO ticket
                         (id, tenant_id, subject, status, opened_by, created_at, updated_at,
@@ -366,13 +392,14 @@ class PgStore:
                         draft,
                         classified,
                     ),
-                ).fetchone()
+                )
+                row = await cur.fetchone()
                 ticket = self._ticket(row)
                 if messages is not None:
-                    conn.execute("DELETE FROM message WHERE ticket_id = %s", (ticket.id,))
+                    await conn.execute("DELETE FROM message WHERE ticket_id = %s", (ticket.id,))
                     for m in messages:
                         role = m.get("author_role", Role.user)
-                        conn.execute(
+                        await conn.execute(
                             "INSERT INTO message (id, ticket_id, author_role, author_sub, body, is_ai, created_at)"
                             " VALUES (%s,%s,%s,%s,%s,%s,%s)",
                             (
@@ -387,18 +414,20 @@ class PgStore:
                         )
         return ticket
 
-    def list_tickets_for_analysis(
+    async def list_tickets_for_analysis(
         self, tenant: str, *, only_unclassified: bool = False
     ) -> list[Ticket]:
         sql = "SELECT * FROM ticket WHERE tenant_id = %s"
         if only_unclassified:
             sql += " AND classified = FALSE"
         sql += " ORDER BY created_at"
-        with self._conn() as conn:
-            rows = conn.execute(sql, (tenant,)).fetchall()
+        async with self.pool.connection() as conn:
+            conn.row_factory = dict_row
+            cur = await conn.execute(sql, (tenant,))
+            rows = await cur.fetchall()
             return [self._ticket(r) for r in rows]
 
-    def set_intent_and_draft(
+    async def set_intent_and_draft(
         self,
         tenant: str,
         ticket_id: str,
@@ -409,54 +438,47 @@ class PgStore:
         draft: str,
     ) -> Ticket | None:
         now = _now()
-        with self._conn() as conn:
-            row = conn.execute(
+        async with self.pool.connection() as conn:
+            conn.row_factory = dict_row
+            cur = await conn.execute(
                 "UPDATE ticket SET intent = %s, urgency = %s, external_category = %s,"
                 " draft = %s, classified = TRUE, updated_at = %s"
                 " WHERE id = %s AND tenant_id = %s RETURNING *",
                 (intent, urgency, category, draft, now, ticket_id, tenant),
-            ).fetchone()
+            )
+            row = await cur.fetchone()
             return self._ticket(row) if row else None
 
-    def ticket_stats(self, tenant: str | None = None) -> dict:
+    async def ticket_stats(self, tenant: str | None = None) -> dict:
         where = "WHERE tenant_id = %s" if tenant is not None else ""
         params: tuple = (tenant,) if tenant is not None else ()
-        with self._conn() as conn:
-            by_status = {
-                r["status"]: r["n"]
-                for r in conn.execute(
-                    f"SELECT status, count(*) AS n FROM ticket {where} GROUP BY status", params
-                ).fetchall()
-            }
-            by_category = {
-                (r["c"] or "unclassified"): r["n"]
-                for r in conn.execute(
-                    f"SELECT COALESCE(external_category,'unclassified') AS c, count(*) AS n"
-                    f" FROM ticket {where} GROUP BY c",
-                    params,
-                ).fetchall()
-            }
-            by_urgency = {
-                (r["u"] or "unknown"): r["n"]
-                for r in conn.execute(
-                    f"SELECT COALESCE(urgency,'unknown') AS u, count(*) AS n"
-                    f" FROM ticket {where} GROUP BY u",
-                    params,
-                ).fetchall()
-            }
+        async with self.pool.connection() as conn:
+            conn.row_factory = dict_row
+            cur = await conn.execute(
+                f"SELECT status, count(*) AS n FROM ticket {where} GROUP BY status", params
+            )
+            by_status = {r["status"]: r["n"] for r in await cur.fetchall()}
+            cur = await conn.execute(
+                f"SELECT COALESCE(external_category,'unclassified') AS c, count(*) AS n"
+                f" FROM ticket {where} GROUP BY c",
+                params,
+            )
+            by_category = {(r["c"] or "unclassified"): r["n"] for r in await cur.fetchall()}
+            cur = await conn.execute(
+                f"SELECT COALESCE(urgency,'unknown') AS u, count(*) AS n"
+                f" FROM ticket {where} GROUP BY u",
+                params,
+            )
+            by_urgency = {(r["u"] or "unknown"): r["n"] for r in await cur.fetchall()}
             rating_where = (
                 f"{where} AND rating IS NOT NULL" if where else "WHERE rating IS NOT NULL"
             )
-            ratings = [
-                r["rating"]
-                for r in conn.execute(
-                    f"SELECT rating FROM ticket {rating_where}", params
-                ).fetchall()
-            ]
+            cur = await conn.execute(f"SELECT rating FROM ticket {rating_where}", params)
+            ratings = [r["rating"] for r in await cur.fetchall()]
             # Exact per-row ok/not-ok (each ticket counted at most once; the two
             # sets are disjoint, so no double-count even when a row is both
             # unresolved and low-rated).
-            oknok = conn.execute(
+            cur = await conn.execute(
                 f"SELECT"
                 f" count(*) FILTER (WHERE status IN ('resolved','closed')"
                 f"   AND (rating >= 4 OR rating IS NULL)) AS ok,"
@@ -464,7 +486,8 @@ class PgStore:
                 f"   OR rating <= 2) AS not_ok"
                 f" FROM ticket {where}",
                 params,
-            ).fetchone()
+            )
+            oknok = await cur.fetchone()
             total = sum(by_status.values())
         return {
             "total": total,
@@ -476,9 +499,9 @@ class PgStore:
             "not_ok": int(oknok["not_ok"] or 0),
         }
 
-    def save_report(self, report: SupportReport) -> SupportReport:
-        with self._conn() as conn:
-            conn.execute(
+    async def save_report(self, report: SupportReport) -> SupportReport:
+        async with self.pool.connection() as conn:
+            await conn.execute(
                 "INSERT INTO support_report"
                 " (id, tenant_id, scope, period_start, period_end, markdown, stats, created_at)"
                 " VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
@@ -495,25 +518,29 @@ class PgStore:
             )
         return report
 
-    def get_latest_report(self, tenant: str, scope: str = "tenant") -> SupportReport | None:
-        with self._conn() as conn:
-            row = conn.execute(
+    async def get_latest_report(self, tenant: str, scope: str = "tenant") -> SupportReport | None:
+        async with self.pool.connection() as conn:
+            conn.row_factory = dict_row
+            cur = await conn.execute(
                 "SELECT * FROM support_report WHERE tenant_id = %s AND scope = %s"
                 " ORDER BY created_at DESC LIMIT 1",
                 (tenant, scope),
-            ).fetchone()
+            )
+            row = await cur.fetchone()
             return self._report(row) if row else None
 
-    def list_reports(self, tenant: str, *, limit: int = 20) -> list[SupportReport]:
-        with self._conn() as conn:
-            rows = conn.execute(
+    async def list_reports(self, tenant: str, *, limit: int = 20) -> list[SupportReport]:
+        async with self.pool.connection() as conn:
+            conn.row_factory = dict_row
+            cur = await conn.execute(
                 "SELECT * FROM support_report WHERE tenant_id = %s ORDER BY created_at DESC LIMIT %s",
                 (tenant, limit),
-            ).fetchall()
+            )
+            rows = await cur.fetchall()
             return [self._report(r) for r in rows]
 
     # --- RAG knowledge base ------------------------------------------------
-    def upsert_kb_chunks(
+    async def upsert_kb_chunks(
         self,
         tenant: str,
         kb_namespace: str,
@@ -529,10 +556,10 @@ class PgStore:
         if not rows:
             return 0
         n = 0
-        with self._conn() as conn:
-            with conn.transaction():
+        async with self.pool.connection() as conn:
+            async with conn.transaction():
                 for doc_id, chunk_id, text, embedding in rows:
-                    conn.execute(
+                    await conn.execute(
                         "INSERT INTO kb_chunk"
                         " (id, tenant_id, kb_namespace, doc_id, chunk_id, text, embedding)"
                         " VALUES (%s, %s, %s, %s, %s, %s, %s::vector)"
@@ -553,22 +580,26 @@ class PgStore:
                     n += 1
         return n
 
-    def kb_stats(self, tenant: str | None = None) -> dict[str, int]:
+    async def kb_stats(self, tenant: str | None = None) -> dict[str, int]:
         """Chunk count per kb_namespace (optionally scoped to one tenant)."""
         where = "WHERE tenant_id = %s" if tenant is not None else ""
         params: tuple = (tenant,) if tenant is not None else ()
-        with self._conn() as conn:
-            rows = conn.execute(
+        async with self.pool.connection() as conn:
+            conn.row_factory = dict_row
+            cur = await conn.execute(
                 f"SELECT kb_namespace, count(*) AS n FROM kb_chunk {where}"
                 f" GROUP BY kb_namespace ORDER BY kb_namespace",
                 params,
-            ).fetchall()
+            )
+            rows = await cur.fetchall()
         return {r["kb_namespace"]: int(r["n"]) for r in rows}
 
-    def kb_chunk_count(self) -> int:
+    async def kb_chunk_count(self) -> int:
         """Total KB chunk count across the whole DB (cheap, for /metrics.json)."""
-        with self._conn() as conn:
-            row = conn.execute("SELECT count(*) AS n FROM kb_chunk").fetchone()
+        async with self.pool.connection() as conn:
+            conn.row_factory = dict_row
+            cur = await conn.execute("SELECT count(*) AS n FROM kb_chunk")
+            row = await cur.fetchone()
         return int(row["n"]) if row else 0
 
 

@@ -20,8 +20,8 @@ def store() -> InMemoryStore:
     return s
 
 
-def _seed(store, tenant, ext, status, rating=None, category="technical", urgency="low"):
-    t = store.upsert_external_ticket(
+async def _seed(store, tenant, ext, status, rating=None, category="technical", urgency="low"):
+    t = await store.upsert_external_ticket(
         tenant,
         source=tenant,
         external_id=ext,
@@ -32,24 +32,24 @@ def _seed(store, tenant, ext, status, rating=None, category="technical", urgency
         messages=[{"body": "x"}],
     )
     if urgency:
-        store.set_intent_and_draft(
+        await store.set_intent_and_draft(
             tenant, t.id, intent="i", urgency=urgency, category=category, draft="d"
         )
     return t
 
 
-def test_ok_not_ok_rule(store):
+async def test_ok_not_ok_rule(store):
     # resolved + rating 5 => ok
-    _seed(store, T, "a", TicketStatus.resolved, rating=5)
+    await _seed(store, T, "a", TicketStatus.resolved, rating=5)
     # closed, no rating => ok
-    _seed(store, T, "b", TicketStatus.closed)
+    await _seed(store, T, "b", TicketStatus.closed)
     # open => not_ok
-    _seed(store, T, "c", TicketStatus.open)
+    await _seed(store, T, "c", TicketStatus.open)
     # resolved + rating 2 => not_ok (bad rating)
-    _seed(store, T, "d", TicketStatus.resolved, rating=2)
+    await _seed(store, T, "d", TicketStatus.resolved, rating=2)
     # resolved + rating 3 => neutral (neither)
-    _seed(store, T, "e", TicketStatus.resolved, rating=3)
-    s = tenant_stats(store, T)
+    await _seed(store, T, "e", TicketStatus.resolved, rating=3)
+    s = (await tenant_stats(store, T))
     assert s.total == 5
     # resolved/closed = a,b,d,e = 4 ; open = c
     assert s.resolution_rate == round(4 / 5, 4)
@@ -62,39 +62,39 @@ def test_ok_not_ok_rule(store):
     assert s.ok + s.not_ok < s.total
 
 
-def test_breakdowns(store):
-    _seed(store, T, "a", TicketStatus.open, category="billing", urgency="high")
-    _seed(store, T, "b", TicketStatus.open, category="billing", urgency="low")
-    _seed(store, T, "c", TicketStatus.resolved, category="technical", urgency="low")
-    s = tenant_stats(store, T)
+async def test_breakdowns(store):
+    await _seed(store, T, "a", TicketStatus.open, category="billing", urgency="high")
+    await _seed(store, T, "b", TicketStatus.open, category="billing", urgency="low")
+    await _seed(store, T, "c", TicketStatus.resolved, category="technical", urgency="low")
+    s = (await tenant_stats(store, T))
     assert s.by_category == {"billing": 2, "technical": 1}
     assert s.by_urgency == {"high": 1, "low": 2}
     assert s.by_status == {"open": 2, "resolved": 1}
 
 
-def test_avg_csat(store):
-    _seed(store, T, "a", TicketStatus.resolved, rating=4)
-    _seed(store, T, "b", TicketStatus.resolved, rating=2)
-    s = tenant_stats(store, T)
+async def test_avg_csat(store):
+    await _seed(store, T, "a", TicketStatus.resolved, rating=4)
+    await _seed(store, T, "b", TicketStatus.resolved, rating=2)
+    s = (await tenant_stats(store, T))
     assert s.avg_csat == 3.0
 
 
-def test_no_ratings_csat_none(store):
-    _seed(store, T, "a", TicketStatus.open)
-    assert tenant_stats(store, T).avg_csat is None
+async def test_no_ratings_csat_none(store):
+    await _seed(store, T, "a", TicketStatus.open)
+    assert (await tenant_stats(store, T)).avg_csat is None
 
 
-def test_empty_tenant(store):
-    s = tenant_stats(store, T)
+async def test_empty_tenant(store):
+    s = (await tenant_stats(store, T))
     assert s.total == 0 and s.resolution_rate == 0.0 and s.ok == 0 and s.not_ok == 0
 
 
-def test_fleet_combines_tenants(store):
-    _seed(store, T, "a", TicketStatus.open)
-    _seed(store, "other", "b", TicketStatus.resolved)
-    f = fleet_stats(store)
+async def test_fleet_combines_tenants(store):
+    await _seed(store, T, "a", TicketStatus.open)
+    await _seed(store, "other", "b", TicketStatus.resolved)
+    f = (await fleet_stats(store))
     assert f.total == 2 and f.tenant is None
-    assert tenant_stats(store, T).total == 1
+    assert (await tenant_stats(store, T)).total == 1
 
 
 def test_compute_stats_pure():

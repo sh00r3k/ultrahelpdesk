@@ -34,7 +34,7 @@ class PgSource:
         return psycopg.connect(self._dsn, row_factory=dict_row, autocommit=True)
 
     # --- acme ---------------------------------------------------------
-    def backfill_acme(self, store: Store, tenant: str = "acme", *, limit: int = 5000) -> int:
+    async def backfill_acme(self, store: Store, tenant: str = "acme", *, limit: int = 5000) -> int:
         """Backfill acme support_tickets/messages. Maps Russian status names
         and CSAT `rating` through the same normaliser as the webhook."""
         n = 0
@@ -63,7 +63,7 @@ class PgSource:
                     """,
                     (t["external_id"],),
                 ).fetchall()
-                store.upsert_external_ticket(
+                await store.upsert_external_ticket(
                     tenant,
                     source=tenant,
                     external_id=t["external_id"],
@@ -91,7 +91,7 @@ class PgSource:
         return n
 
     # --- demo ---------------------------------------------------------
-    def backfill_demo(self, store: Store, tenant: str = "demo", *, limit: int = 5000) -> int:
+    async def backfill_demo(self, store: Store, tenant: str = "demo", *, limit: int = 5000) -> int:
         """Backfill demo support_tickets/messages, passing through the
         existing AI triage fields (ai_suggested_reply/category) as product_ai."""
         n = 0
@@ -117,7 +117,7 @@ class PgSource:
                     (t["external_id"],),
                 ).fetchall()
                 ai_reply = t["ai_suggested_reply"]
-                store.upsert_external_ticket(
+                await store.upsert_external_ticket(
                     tenant,
                     source=tenant,
                     external_id=t["external_id"],

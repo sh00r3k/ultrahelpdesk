@@ -56,8 +56,8 @@ def _h(tok: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {tok}"}
 
 
-def _open_ticket(store, *, opened_by: str = "u1", tenant: str = TENANT):
-    tkt, _ = store.create_ticket(tenant, subject="s", opened_by=opened_by, body="b")
+async def _open_ticket(store, *, opened_by: str = "u1", tenant: str = TENANT):
+    tkt, _ = await store.create_ticket(tenant, subject="s", opened_by=opened_by, body="b")
     return tkt
 
 
@@ -70,15 +70,15 @@ def test_user_cannot_list_all_tickets(store, client):
     assert r.status_code == 403, r.text
 
 
-def test_user_cannot_reply(store, client):
-    tkt = _open_ticket(store)
+async def test_user_cannot_reply(store, client):
+    tkt = await _open_ticket(store)
     tok = _mint(TENANT, SECRET, sub="u1", role="user")
     r = client.post(f"/tickets/{tkt.id}/reply", json={"body": "hi"}, headers=_h(tok))
     assert r.status_code == 403, r.text
 
 
-def test_user_cannot_close(store, client):
-    tkt = _open_ticket(store)
+async def test_user_cannot_close(store, client):
+    tkt = await _open_ticket(store)
     tok = _mint(TENANT, SECRET, sub="u1", role="user")
     r = client.post(f"/tickets/{tkt.id}/close", headers=_h(tok))
     assert r.status_code == 403, r.text
@@ -99,8 +99,8 @@ def test_manager_cannot_list_mine(store, client):
     assert r.status_code == 403, r.text
 
 
-def test_manager_cannot_post_user_message(store, client):
-    tkt = _open_ticket(store)
+async def test_manager_cannot_post_user_message(store, client):
+    tkt = await _open_ticket(store)
     tok = _mint(TENANT, SECRET, sub="m1", role="manager")
     r = client.post(f"/tickets/{tkt.id}/messages", json={"body": "x"}, headers=_h(tok))
     assert r.status_code == 403, r.text
@@ -109,10 +109,10 @@ def test_manager_cannot_post_user_message(store, client):
 # --- gate must fire BEFORE body validation (dependency-enforced, not ad hoc) ---
 
 
-def test_user_reply_403_even_with_invalid_body(store, client):
+async def test_user_reply_403_even_with_invalid_body(store, client):
     """If the role gate were inside the handler after parsing, a missing body
     would surface a 422 first. A dependency gate must 403 regardless of body."""
-    tkt = _open_ticket(store)
+    tkt = await _open_ticket(store)
     tok = _mint(TENANT, SECRET, sub="u1", role="user")
     r = client.post(f"/tickets/{tkt.id}/reply", json={}, headers=_h(tok))
     assert r.status_code == 403, r.text
@@ -135,15 +135,15 @@ def test_user_close_nonexistent_ticket_still_403(store, client):
 # --- user posting to a ticket they do not own -> 404 (no leak) ------------
 
 
-def test_user_post_message_to_foreign_users_ticket_404(store, client):
-    tkt = _open_ticket(store, opened_by="u1")
+async def test_user_post_message_to_foreign_users_ticket_404(store, client):
+    tkt = await _open_ticket(store, opened_by="u1")
     intruder = _mint(TENANT, SECRET, sub="u2", role="user")
     r = client.post(f"/tickets/{tkt.id}/messages", json={"body": "x"}, headers=_h(intruder))
     assert r.status_code == 404, r.text
 
 
-def test_user_post_message_to_cross_tenant_ticket_404(store, client):
-    tkt = _open_ticket(store, opened_by="u1", tenant=OTHER)
+async def test_user_post_message_to_cross_tenant_ticket_404(store, client):
+    tkt = await _open_ticket(store, opened_by="u1", tenant=OTHER)
     attacker = _mint(TENANT, SECRET, sub="u1", role="user")
     r = client.post(f"/tickets/{tkt.id}/messages", json={"body": "x"}, headers=_h(attacker))
     assert r.status_code == 404, r.text

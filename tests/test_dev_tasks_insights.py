@@ -45,8 +45,8 @@ def store() -> InMemoryStore:
     return s
 
 
-def _ingest(store, ext, body, **kw):
-    return store.upsert_external_ticket(
+async def _ingest(store, ext, body, **kw):
+    return await store.upsert_external_ticket(
         T,
         source=T,
         external_id=ext,
@@ -57,7 +57,7 @@ def _ingest(store, ext, body, **kw):
     )
 
 
-def fake_invoke(text: str) -> TicketResult:
+async def fake_invoke(text: str) -> TicketResult:
     return TicketResult(
         ticket_id="x",
         classification=Classification(
@@ -70,7 +70,7 @@ def fake_invoke(text: str) -> TicketResult:
 # --- draft-ready publish on analysis --------------------------------------
 
 
-def test_analyze_publishes_draft_ready(store, monkeypatch) -> None:
+async def test_analyze_publishes_draft_ready(store, monkeypatch) -> None:
     """Each newly-classified ticket pushes a draft_ready event to the tenant's
     staff feed — the realtime DRAFT push-back. We swap the module hub for a
     local EventHub and capture what was published (direct publish, no loop)."""
@@ -80,8 +80,8 @@ def test_analyze_publishes_draft_ready(store, monkeypatch) -> None:
     local.publish = lambda ch, ev: (captured.append((ch, ev)), orig_publish(ch, ev))[1]  # type: ignore[assignment]
     monkeypatch.setattr("ultrahelpdesk.analysis.hub", local)
 
-    _ingest(store, "a", "VPN won't connect")
-    done = analyze_tenant(store, T, invoke=fake_invoke)
+    await _ingest(store, "a", "VPN won't connect")
+    done = await analyze_tenant(store, T, invoke=fake_invoke)
     assert done == 1
     drafts = [ev for ch, ev in captured if ev["type"] == "draft_ready"]
     assert len(drafts) == 1
@@ -95,11 +95,11 @@ def test_analyze_publishes_draft_ready(store, monkeypatch) -> None:
 # --- dev_tasks extraction in insights -------------------------------------
 
 
-def fake_embedder(texts):
+async def fake_embedder(texts):
     return [[float(ord(t[0]) if t else 0), 1.0, 0.0] for t in texts]
 
 
-def fake_llm_with_devtasks(system, user) -> Insights:
+async def fake_llm_with_devtasks(system, user) -> Insights:
     # The user prompt must carry the dominant category so the analyst can target
     # dev clusters — assert the wiring fed it through.
     assert "category=" in user
@@ -121,10 +121,10 @@ def fake_llm_with_devtasks(system, user) -> Insights:
     )
 
 
-def test_insights_extracts_dev_tasks_and_persists(store) -> None:
+async def test_insights_extracts_dev_tasks_and_persists(store) -> None:
     for i in range(3):
-        _ingest(store, f"v{i}", "VPN connection fails", external_category="technical")
-    report = generate_insights(store, T, embedder=fake_embedder, llm=fake_llm_with_devtasks)
+        await _ingest(store, f"v{i}", "VPN connection fails", external_category="technical")
+    report = await generate_insights(store, T, embedder=fake_embedder, llm=fake_llm_with_devtasks)
     # markdown carries the dev-tasks section
     assert "Dev tasks (from bug/dev tickets)" in report.markdown
     assert "Handshake fails on iOS" in report.markdown
@@ -136,17 +136,17 @@ def test_insights_extracts_dev_tasks_and_persists(store) -> None:
     assert issues[0]["suggested_fix"] == "Pin TLS 1.3 cipher suite"
 
 
-def test_insights_devtasks_fallback_from_clusters(store) -> None:
+async def test_insights_devtasks_fallback_from_clusters(store) -> None:
     """When the LLM emits no dev_tasks, a deterministic backlog is derived from
     bug/dev-category clusters so engineering always has something to act on."""
     for i in range(5):
-        _ingest(store, f"t{i}", "App crashes on startup", external_category="technical")
-    _ingest(store, "b1", "How do I change my plan?", external_category="how_to")
+        await _ingest(store, f"t{i}", "App crashes on startup", external_category="technical")
+    await _ingest(store, "b1", "How do I change my plan?", external_category="how_to")
 
-    def llm_no_devtasks(system, user) -> Insights:
+    async def llm_no_devtasks(system, user) -> Insights:
         return Insights(top_recurring_issues=[], dev_tasks=[])
 
-    report = generate_insights(store, T, embedder=fake_embedder, llm=llm_no_devtasks)
+    report = await generate_insights(store, T, embedder=fake_embedder, llm=llm_no_devtasks)
     issues = report.stats["issues"]
     # The fake embedder lumps everything into one cluster; its dominant category
     # is technical (5 of 6), so it surfaces as one high-severity dev task. The
@@ -181,10 +181,10 @@ def test_admin_issues_404_before_report(ops_client) -> None:
     assert r.status_code == 404
 
 
-def test_admin_issues_returns_persisted(ops_client, store) -> None:
+async def test_admin_issues_returns_persisted(ops_client, store) -> None:
     for i in range(3):
-        _ingest(store, f"v{i}", "VPN connection fails", external_category="technical")
-    generate_insights(store, T, embedder=fake_embedder, llm=fake_llm_with_devtasks)
+        await _ingest(store, f"v{i}", "VPN connection fails", external_category="technical")
+    await generate_insights(store, T, embedder=fake_embedder, llm=fake_llm_with_devtasks)
     r = ops_client.get(
         f"/admin/issues?tenant={T}", headers={"Authorization": f"Bearer {_ops_token()}"}
     )

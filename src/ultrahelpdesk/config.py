@@ -79,6 +79,12 @@ class Settings(BaseAgentSettings):
     jwt_secret: str = Field(
         "", validation_alias=AliasChoices("jwt_secret", "ops_jwt_secret")
     )
+    # agentkit.LLMClient.parse/complete enforce a PER-CALL cost ceiling (agentkit
+    # default 0.10). The helpdesk's resolve node uses claude-sonnet with a grounded
+    # KB context, which can legitimately exceed $0.10 on a large context — raise the
+    # ceiling so a normal grounded draft never trips it. The helpdesk's own
+    # per-ticket soft budget (ultrahelpdesk_max_cost_per_ticket) is unchanged.
+    llm_max_cost_usd: float = 1.0
 
     # Chat LLM via the Acme gateway (OpenAI-compatible LiteLLM). No Anthropic key
     # needed; anthropic_api_key is kept only as a legacy fallback credential.

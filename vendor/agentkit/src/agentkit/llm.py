@@ -13,11 +13,14 @@ need the Anthropic SDK can install the ``anthropic`` extra and use it directly.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, TypeVar
 
 from openai import AsyncOpenAI
+from pydantic import BaseModel
 
 from agentkit.observability import get_logger
+
+T = TypeVar("T", bound=BaseModel)
 
 log = get_logger("agentkit.llm")
 
@@ -182,6 +185,70 @@ class LLMClient:
             cost_usd=round(usage.cost_usd, 5),
         )
         return text, usage
+
+    async def parse(
+        self,
+        *,
+        messages: list[dict[str, str]],
+        response_format: type[T],
+        model: str | None = None,
+        max_tokens: int | None = None,
+        temperature: float = 0.2,
+        **kwargs,
+    ) -> tuple[T, Usage]:
+        """One schema-constrained chat completion. Returns (parsed, usage).
+
+        Mirrors :meth:`complete` (same cost ceiling + usage accounting) but uses
+        the OpenAI ``beta...parse`` helper so the response is validated against a
+        Pydantic ``response_format``. AsyncOpenAI and ``langfuse.openai.AsyncOpenAI``
+        both expose ``.beta.chat.completions.parse``, so langfuse tracing of
+        structured calls is preserved via ``self.trace_kwargs``.
+
+        Raises ``RuntimeError`` when the model returns no parseable output
+        (refusal / schema miss), surfacing the refusal or finish_reason.
+        """
+        mdl = model or self.model
+        resp = await self.chat.beta.chat.completions.parse(
+            model=mdl,
+            messages=messages,
+            max_tokens=max_tokens or self.max_tokens,
+            temperature=temperature,
+            response_format=response_format,
+            **self.trace_kwargs,
+            **kwargs,
+        )
+        u = resp.usage
+        usage = Usage(
+            prompt_tokens=getattr(u, "prompt_tokens", 0) if u else 0,
+            completion_tokens=getattr(u, "completion_tokens", 0) if u else 0,
+            cost_usd=estimate_cost(
+                mdl,
+                getattr(u, "prompt_tokens", 0) if u else 0,
+                getattr(u, "completion_tokens", 0) if u else 0,
+            ),
+        )
+        if usage.cost_usd > self.max_cost_usd:
+            log.error(
+                "llm.cost_exceeded",
+                model=mdl,
+                cost_usd=round(usage.cost_usd, 4),
+                ceiling=self.max_cost_usd,
+            )
+            raise CostLimitExceeded(f"{usage.cost_usd:.4f} USD > ceiling {self.max_cost_usd}")
+        self.usage.add(usage)
+        message = resp.choices[0].message
+        parsed = message.parsed
+        if parsed is None:  # refusal or schema miss — surface, don't pretend
+            reason = message.refusal or resp.choices[0].finish_reason
+            raise RuntimeError(f"model returned no parseable output ({reason})")
+        log.info(
+            "llm.parse",
+            model=mdl,
+            prompt_tokens=usage.prompt_tokens,
+            completion_tokens=usage.completion_tokens,
+            cost_usd=round(usage.cost_usd, 5),
+        )
+        return parsed, usage
 
     async def embed_texts(self, texts: list[str]) -> list[list[float]]:
         """Embed via local Ollama (free). Used for RAG / uniqueness / similarity."""

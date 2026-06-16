@@ -45,8 +45,8 @@ class TicketState(TypedDict, total=False):
 # --- nodes ---------------------------------------------------------------
 
 
-def classify_node(state: TicketState) -> TicketState:
-    result, cost = parse_structured(
+async def classify_node(state: TicketState) -> TicketState:
+    result, cost = await parse_structured(
         node="classify",
         tier=NODE_TIERS["classify"],
         system=(
@@ -65,15 +65,15 @@ def guardrail_node(state: TicketState) -> TicketState:
     return {} if safe else {"blocked_reason": reason or "blocked"}
 
 
-def retrieve_node(state: TicketState, *, retriever: Retriever) -> TicketState:
-    chunks = retriever.search(state["text"], k=4)
+async def retrieve_node(state: TicketState, *, retriever: Retriever) -> TicketState:
+    chunks = await retriever.search(state["text"], k=4)
     return {"chunks": chunks}
 
 
-def resolve_node(state: TicketState) -> TicketState:
+async def resolve_node(state: TicketState) -> TicketState:
     chunks = state.get("chunks", [])
     context = "\n\n".join(f"[{c.doc_id}#{c.chunk_id}] {c.text}" for c in chunks)
-    result, cost = parse_structured(
+    result, cost = await parse_structured(
         node="resolve",
         tier=NODE_TIERS["resolve"],
         system=(
@@ -131,9 +131,9 @@ def _ground_citations(chunks: list, model_citations: list[Citation]) -> list[Cit
     return grounded or model_citations
 
 
-def escalate_node(state: TicketState) -> TicketState:
+async def escalate_node(state: TicketState) -> TicketState:
     reason = state.get("blocked_reason") or "low-confidence resolution"
-    result, cost = parse_structured(
+    result, cost = await parse_structured(
         node="escalate",
         tier=NODE_TIERS["escalate"],
         system="Summarize this ticket for a human agent in 2-3 sentences: the ask, what was tried, why it needs a human.",
@@ -168,9 +168,13 @@ def route_after_resolve(state: TicketState) -> str:
 
 def build_graph(retriever: Retriever):
     g = StateGraph(TicketState)
+
+    async def _retrieve(s: TicketState) -> TicketState:
+        return await retrieve_node(s, retriever=retriever)
+
     g.add_node("classify", classify_node)
     g.add_node("guardrail", guardrail_node)
-    g.add_node("retrieve", lambda s: retrieve_node(s, retriever=retriever))
+    g.add_node("retrieve", _retrieve)
     g.add_node("resolve", resolve_node)
     g.add_node("escalate", escalate_node)
 

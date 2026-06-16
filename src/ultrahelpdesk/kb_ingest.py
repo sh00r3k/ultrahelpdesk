@@ -14,19 +14,19 @@ posts anything to a user — it only populates the retrieval corpus.
 from __future__ import annotations
 
 import logging
-from typing import Callable
+from typing import Awaitable, Callable
 
 from .rag.chunk import KbChunk, faq_to_chunks
 
 log = logging.getLogger("ultrahelpdesk.kb_ingest")
 
-Embedder = Callable[[list[str]], list[list[float]]]
+Embedder = Callable[[list[str]], Awaitable[list[list[float]]]]
 
 
-def _default_embedder(texts: list[str]) -> list[list[float]]:
+async def _default_embedder(texts: list[str]) -> list[list[float]]:
     from .embeddings import embed
 
-    return embed(texts)
+    return await embed(texts)
 
 
 def chunk_entries(entries: list[dict]) -> list[KbChunk]:
@@ -34,7 +34,7 @@ def chunk_entries(entries: list[dict]) -> list[KbChunk]:
     return faq_to_chunks(entries)
 
 
-def ingest_entries(
+async def ingest_entries(
     store,
     tenant: str,
     kb_namespace: str,
@@ -51,11 +51,11 @@ def ingest_entries(
     chunks = chunk_entries(entries)
     if not chunks:
         return {"docs": 0, "chunks": 0, "upserted": 0}
-    vectors = embed_fn([c.text for c in chunks])
+    vectors = await embed_fn([c.text for c in chunks])
     if len(vectors) != len(chunks):
         raise ValueError(f"embedder returned {len(vectors)} vectors for {len(chunks)} chunks")
     rows = [(c.doc_id, c.chunk_id, c.text, vec) for c, vec in zip(chunks, vectors)]
-    upserted = store.upsert_kb_chunks(tenant, kb_namespace, rows)
+    upserted = await store.upsert_kb_chunks(tenant, kb_namespace, rows)
     docs = len({c.doc_id for c in chunks})
     log.info(
         "kb_ingest: tenant=%s ns=%s docs=%d chunks=%d upserted=%d",

@@ -68,9 +68,9 @@ def compute_stats(raw: dict, *, tenant: str | None = None) -> SupportStats:
     )
 
 
-def tenant_stats(store, tenant: str) -> SupportStats:
-    return compute_stats(store.ticket_stats(tenant), tenant=tenant)
+async def tenant_stats(store, tenant: str) -> SupportStats:
+    return compute_stats(await store.ticket_stats(tenant), tenant=tenant)
 
 
-def fleet_stats(store) -> SupportStats:
-    return compute_stats(store.ticket_stats(None), tenant=None)
+async def fleet_stats(store) -> SupportStats:
+    return compute_stats(await store.ticket_stats(None), tenant=None)

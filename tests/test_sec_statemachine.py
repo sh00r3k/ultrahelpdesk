@@ -230,35 +230,35 @@ def _seed():
     return store
 
 
-def test_handle_user_message_off_no_transition_no_crash():
+async def test_handle_user_message_off_no_transition_no_crash():
     store = _seed()
-    ticket, _ = store.create_ticket("acme", subject="x", opened_by="u1", body="hi")
+    ticket, _ = await store.create_ticket("acme", subject="x", opened_by="u1", body="hi")
 
-    def invoke(text):  # pragma: no cover - must never be called in off
+    async def invoke(text):  # pragma: no cover - must never be called in off
         raise AssertionError("graph invoked under off mode")
 
-    out = handle_user_message(
+    out = await handle_user_message(
         "acme", ticket.id, "more", store=store, ai_mode=AIMode.off, invoke=invoke
     )
     assert out.status is TicketStatus.open
 
 
-def test_handle_user_message_resolved_then_draft_only_illegal():
+async def test_handle_user_message_resolved_then_draft_only_illegal():
     """ADVERSARIAL: a ticket already 'resolved'; a user sends a new message under
     draft_only. decide() wants pending_human, but resolved->pending_human is
     ILLEGAL per §2. If the glue blindly calls assert_transition it raises
     ValueError (a 500 in the API). A robust impl must either reopen first or
     not crash. We assert it does NOT raise an unhandled ValueError."""
     store = _seed()
-    ticket, _ = store.create_ticket("acme", subject="x", opened_by="u1", body="hi")
+    ticket, _ = await store.create_ticket("acme", subject="x", opened_by="u1", body="hi")
     # force the ticket into resolved
-    store.set_status("acme", ticket.id, TicketStatus.resolved)
+    await store.set_status("acme", ticket.id, TicketStatus.resolved)
 
-    def invoke(text):
+    async def invoke(text):
         return _result(answer="draft", confident=True)
 
     try:
-        out = handle_user_message(
+        out = await handle_user_message(
             "acme",
             ticket.id,
             "I have a follow-up",
@@ -276,18 +276,18 @@ def test_handle_user_message_resolved_then_draft_only_illegal():
     assert out.status in {TicketStatus.pending_human, TicketStatus.open, TicketStatus.resolved}
 
 
-def test_handle_user_message_resolved_then_autoresolve_confident_illegal():
+async def test_handle_user_message_resolved_then_autoresolve_confident_illegal():
     """resolved ticket + autoresolve confident => decide wants 'resolved' (no-op,
     allowed). But if confident is False it wants pending_human -> illegal."""
     store = _seed()
-    ticket, _ = store.create_ticket("acme", subject="x", opened_by="u1", body="hi")
-    store.set_status("acme", ticket.id, TicketStatus.resolved)
+    ticket, _ = await store.create_ticket("acme", subject="x", opened_by="u1", body="hi")
+    await store.set_status("acme", ticket.id, TicketStatus.resolved)
 
-    def invoke(text):
+    async def invoke(text):
         return _result(confident=False)  # -> pending_human
 
     try:
-        out = handle_user_message(
+        out = await handle_user_message(
             "acme",
             ticket.id,
             "still broken",
@@ -300,16 +300,16 @@ def test_handle_user_message_resolved_then_autoresolve_confident_illegal():
     assert out.status in {TicketStatus.pending_human, TicketStatus.open, TicketStatus.resolved}
 
 
-def test_handle_user_message_pending_human_draft_only_noop_ok():
+async def test_handle_user_message_pending_human_draft_only_noop_ok():
     """pending_human + draft_only => decide wants pending_human (no-op). Legal."""
     store = _seed()
-    ticket, _ = store.create_ticket("acme", subject="x", opened_by="u1", body="hi")
-    store.set_status("acme", ticket.id, TicketStatus.pending_human)
+    ticket, _ = await store.create_ticket("acme", subject="x", opened_by="u1", body="hi")
+    await store.set_status("acme", ticket.id, TicketStatus.pending_human)
 
-    def invoke(text):
+    async def invoke(text):
         return _result(answer="draft", confident=True)
 
-    out = handle_user_message(
+    out = await handle_user_message(
         "acme",
         ticket.id,
         "ping",
@@ -320,20 +320,20 @@ def test_handle_user_message_pending_human_draft_only_noop_ok():
     assert out.status is TicketStatus.pending_human
 
 
-def test_handle_user_message_closed_ticket_user_message():
+async def test_handle_user_message_closed_ticket_user_message():
     """ADVERSARIAL: closed is terminal (no outgoing transitions). A user posting
     to a closed ticket under autoresolve unconfident wants pending_human, which
     is illegal from closed. Must not crash."""
     store = _seed()
-    ticket, _ = store.create_ticket("acme", subject="x", opened_by="u1", body="hi")
-    store.set_status("acme", ticket.id, TicketStatus.resolved)
-    store.set_status("acme", ticket.id, TicketStatus.closed)
+    ticket, _ = await store.create_ticket("acme", subject="x", opened_by="u1", body="hi")
+    await store.set_status("acme", ticket.id, TicketStatus.resolved)
+    await store.set_status("acme", ticket.id, TicketStatus.closed)
 
-    def invoke(text):
+    async def invoke(text):
         return _result(confident=False)
 
     try:
-        out = handle_user_message(
+        out = await handle_user_message(
             "acme",
             ticket.id,
             "reopen pls",
@@ -346,16 +346,16 @@ def test_handle_user_message_closed_ticket_user_message():
     assert out.status in set(TicketStatus)
 
 
-def test_handle_user_message_foreign_ticket_returns_none():
+async def test_handle_user_message_foreign_ticket_returns_none():
     """Cross-tenant: a foreign ticket id must short-circuit (None), not crash."""
     store = _seed()
     store.add_tenant(Tenant(id="other", name="O", hmac_secret="s2"))
-    ticket, _ = store.create_ticket("other", subject="x", opened_by="u1", body="hi")
+    ticket, _ = await store.create_ticket("other", subject="x", opened_by="u1", body="hi")
 
-    def invoke(text):  # pragma: no cover
+    async def invoke(text):  # pragma: no cover
         raise AssertionError("should not invoke for foreign ticket")
 
-    out = handle_user_message(
+    out = await handle_user_message(
         "acme",
         ticket.id,
         "peek",
@@ -366,15 +366,15 @@ def test_handle_user_message_foreign_ticket_returns_none():
     assert out is None
 
 
-def test_autoresolve_confident_drives_open_to_resolved_end_to_end():
+async def test_autoresolve_confident_drives_open_to_resolved_end_to_end():
     store = InMemoryStore()
     store.add_tenant(Tenant(id="acme", name="A", hmac_secret="s", ai_mode=AIMode.autoresolve))
-    ticket, _ = store.create_ticket("acme", subject="x", opened_by="u1", body="hi")
+    ticket, _ = await store.create_ticket("acme", subject="x", opened_by="u1", body="hi")
 
-    def invoke(text):
+    async def invoke(text):
         return _result(answer="done", confident=True)
 
-    out = handle_user_message(
+    out = await handle_user_message(
         "acme",
         ticket.id,
         "help",
@@ -383,5 +383,5 @@ def test_autoresolve_confident_drives_open_to_resolved_end_to_end():
         invoke=invoke,
     )
     assert out.status is TicketStatus.resolved
-    msgs = store.list_messages("acme", ticket.id)
+    msgs = await store.list_messages("acme", ticket.id)
     assert any(m.is_ai and m.body == "done" for m in msgs)

@@ -21,11 +21,11 @@ def test_guardrail_allows_normal_ticket():
     assert safe
 
 
-def test_retriever_ranks_by_overlap():
+async def test_retriever_ranks_by_overlap():
     r = InMemoryRetriever()
     r.add("d1", "c1", "Reset your password from the account settings page")
     r.add("d2", "c1", "Our billing cycle runs monthly")
-    hits = r.search("how do I reset my password", k=2)
+    hits = await r.search("how do I reset my password", k=2)
     assert hits and hits[0].doc_id == "d1"
 
 

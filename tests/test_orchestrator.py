@@ -172,42 +172,42 @@ def test_valid_transitions_table_matches_spec() -> None:
 # --- handle_user_message(): glue end-to-end -------------------------------
 
 
-def _store_with_ticket(ai_mode: AIMode = AIMode.off) -> tuple[InMemoryStore, str]:
+async def _store_with_ticket(ai_mode: AIMode = AIMode.off) -> tuple[InMemoryStore, str]:
     store = InMemoryStore()
     store.add_tenant(Tenant(id="acme", name="Acme", hmac_secret="s", ai_mode=ai_mode))
-    ticket, _ = store.create_ticket("acme", subject="Help", opened_by="user_1", body="initial")
+    ticket, _ = await store.create_ticket("acme", subject="Help", opened_by="user_1", body="initial")
     return store, ticket.id
 
 
-def test_handle_off_adds_user_message_no_ai_stays_open() -> None:
-    store, tid = _store_with_ticket()
+async def test_handle_off_adds_user_message_no_ai_stays_open() -> None:
+    store, tid = await _store_with_ticket()
     calls: list[str] = []
 
-    def fake_invoke(text: str) -> TicketResult:
+    async def fake_invoke(text: str) -> TicketResult:
         calls.append(text)  # must NOT be called in off mode
         return _result()
 
-    ticket = handle_user_message(
+    ticket = await handle_user_message(
         "acme", tid, "another question", store=store, ai_mode=AIMode.off, invoke=fake_invoke
     )
     assert calls == []  # graph never invoked
     assert ticket.status is TicketStatus.open
-    msgs = store.list_messages("acme", tid)
+    msgs = await store.list_messages("acme", tid)
     assert [m.body for m in msgs] == ["initial", "another question"]
     assert all(not m.is_ai for m in msgs)
 
 
-def test_handle_draft_only_posts_ai_draft_and_pends() -> None:
-    store, tid = _store_with_ticket(AIMode.draft_only)
+async def test_handle_draft_only_posts_ai_draft_and_pends() -> None:
+    store, tid = await _store_with_ticket(AIMode.draft_only)
 
-    def fake_invoke(text: str) -> TicketResult:
+    async def fake_invoke(text: str) -> TicketResult:
         return _result(answer="suggested reply", confident=True)
 
-    ticket = handle_user_message(
+    ticket = await handle_user_message(
         "acme", tid, "q", store=store, ai_mode=AIMode.draft_only, invoke=fake_invoke
     )
     assert ticket.status is TicketStatus.pending_human
-    msgs = store.list_messages("acme", tid)
+    msgs = await store.list_messages("acme", tid)
     ai = [m for m in msgs if m.is_ai]
     assert len(ai) == 1
     assert ai[0].body == "suggested reply"
@@ -215,59 +215,59 @@ def test_handle_draft_only_posts_ai_draft_and_pends() -> None:
     assert ai[0].author_role is Role.manager
 
 
-def test_handle_autoresolve_confident_posts_answer_and_resolves() -> None:
-    store, tid = _store_with_ticket(AIMode.autoresolve)
+async def test_handle_autoresolve_confident_posts_answer_and_resolves() -> None:
+    store, tid = await _store_with_ticket(AIMode.autoresolve)
 
-    def fake_invoke(text: str) -> TicketResult:
+    async def fake_invoke(text: str) -> TicketResult:
         return _result(answer="the fix", confident=True)
 
-    ticket = handle_user_message(
+    ticket = await handle_user_message(
         "acme", tid, "q", store=store, ai_mode=AIMode.autoresolve, invoke=fake_invoke
     )
     assert ticket.status is TicketStatus.resolved
-    ai = [m for m in store.list_messages("acme", tid) if m.is_ai]
+    ai = [m for m in await store.list_messages("acme", tid) if m.is_ai]
     assert ai[0].body == "the fix"
 
 
-def test_handle_autoresolve_unconfident_pends() -> None:
-    store, tid = _store_with_ticket(AIMode.autoresolve)
+async def test_handle_autoresolve_unconfident_pends() -> None:
+    store, tid = await _store_with_ticket(AIMode.autoresolve)
 
-    def fake_invoke(text: str) -> TicketResult:
+    async def fake_invoke(text: str) -> TicketResult:
         return _result(confident=False)
 
-    ticket = handle_user_message(
+    ticket = await handle_user_message(
         "acme", tid, "q", store=store, ai_mode=AIMode.autoresolve, invoke=fake_invoke
     )
     assert ticket.status is TicketStatus.pending_human
 
 
-def test_handle_missing_ticket_returns_none_no_mutation() -> None:
-    store, _tid = _store_with_ticket(AIMode.autoresolve)
+async def test_handle_missing_ticket_returns_none_no_mutation() -> None:
+    store, _tid = await _store_with_ticket(AIMode.autoresolve)
     calls: list[str] = []
 
-    def fake_invoke(text: str) -> TicketResult:
+    async def fake_invoke(text: str) -> TicketResult:
         calls.append(text)
         return _result()
 
-    ticket = handle_user_message(
+    ticket = await handle_user_message(
         "acme", "nope", "q", store=store, ai_mode=AIMode.autoresolve, invoke=fake_invoke
     )
     assert ticket is None
     assert calls == []  # never reached the graph for a missing ticket
 
 
-def test_handle_cross_tenant_ticket_is_isolated() -> None:
-    store, tid = _store_with_ticket(AIMode.autoresolve)
+async def test_handle_cross_tenant_ticket_is_isolated() -> None:
+    store, tid = await _store_with_ticket(AIMode.autoresolve)
     store.add_tenant(Tenant(id="other", name="Other", hmac_secret="x"))
 
-    def fake_invoke(text: str) -> TicketResult:
+    async def fake_invoke(text: str) -> TicketResult:
         return _result()
 
     # 'other' cannot touch acme's ticket.
-    ticket = handle_user_message(
+    ticket = await handle_user_message(
         "other", tid, "q", store=store, ai_mode=AIMode.autoresolve, invoke=fake_invoke
     )
     assert ticket is None
     # acme's ticket untouched (still only the initial message, still open).
-    assert [m.body for m in store.list_messages("acme", tid)] == ["initial"]
-    assert store.get_ticket("acme", tid).status is TicketStatus.open
+    assert [m.body for m in await store.list_messages("acme", tid)] == ["initial"]
+    assert (await store.get_ticket("acme", tid)).status is TicketStatus.open

@@ -15,39 +15,39 @@ from ..schemas import Message, Role, SupportReport, Tenant, Ticket, TicketStatus
 
 
 class Store(Protocol):
-    def get_tenant(self, tenant_id: str) -> Tenant | None: ...
+    async def get_tenant(self, tenant_id: str) -> Tenant | None: ...
 
-    def list_tenants(self) -> list[Tenant]:
+    async def list_tenants(self) -> list[Tenant]:
         """Every registered tenant. Used by the scheduled batch pipeline to run
         analyze + insights per tenant; NOT tenant-scoped (it enumerates them)."""
         ...
 
-    def create_ticket(
+    async def create_ticket(
         self, tenant: str, *, subject: str, opened_by: str, body: str
     ) -> tuple[Ticket, Message]:
         """Create an open ticket plus its first (user) message, atomically."""
         ...
 
-    def get_ticket(self, tenant: str, ticket_id: str) -> Ticket | None:
+    async def get_ticket(self, tenant: str, ticket_id: str) -> Ticket | None:
         """None when the ticket is missing or owned by another tenant."""
         ...
 
-    def list_tickets(self, tenant: str, *, status: TicketStatus | None = None) -> list[Ticket]:
+    async def list_tickets(self, tenant: str, *, status: TicketStatus | None = None) -> list[Ticket]:
         """Manager view: every ticket of the tenant, optionally by status."""
         ...
 
-    def list_user_tickets(self, tenant: str, sub: str) -> list[Ticket]:
+    async def list_user_tickets(self, tenant: str, sub: str) -> list[Ticket]:
         """User view: only tickets the user opened."""
         ...
 
-    def ticket_overview(self, limit: int = 10) -> dict:
+    async def ticket_overview(self, limit: int = 10) -> dict:
         """Cross-tenant ops view: status counts + recent tickets (all tenants).
 
         For the fleet dashboard's read-only `/admin/overview`; NOT tenant-scoped.
         """
         ...
 
-    def add_message(
+    async def add_message(
         self,
         tenant: str,
         ticket_id: str,
@@ -60,14 +60,14 @@ class Store(Protocol):
         """None when the ticket is missing / cross-tenant (so we don't leak)."""
         ...
 
-    def list_messages(self, tenant: str, ticket_id: str) -> list[Message]: ...
+    async def list_messages(self, tenant: str, ticket_id: str) -> list[Message]: ...
 
-    def set_status(self, tenant: str, ticket_id: str, status: TicketStatus) -> Ticket | None:
+    async def set_status(self, tenant: str, ticket_id: str, status: TicketStatus) -> Ticket | None:
         """None when the ticket is missing / cross-tenant."""
         ...
 
     # --- support-intelligence ----------------------------------------------
-    def upsert_external_ticket(
+    async def upsert_external_ticket(
         self,
         tenant: str,
         *,
@@ -92,14 +92,14 @@ class Store(Protocol):
         the stored Ticket. NEVER posts an answer back to the product user."""
         ...
 
-    def list_tickets_for_analysis(
+    async def list_tickets_for_analysis(
         self, tenant: str, *, only_unclassified: bool = False
     ) -> list[Ticket]:
         """Tickets for the analysis/insights passes. `only_unclassified` keeps
         the draft+intent batch cheap by skipping already-classified rows."""
         ...
 
-    def set_intent_and_draft(
+    async def set_intent_and_draft(
         self,
         tenant: str,
         ticket_id: str,
@@ -113,21 +113,21 @@ class Store(Protocol):
         None when the ticket is missing / cross-tenant."""
         ...
 
-    def ticket_stats(self, tenant: str | None = None) -> dict:
+    async def ticket_stats(self, tenant: str | None = None) -> dict:
         """Raw aggregates for the stats module. tenant=None => combined (fleet).
 
         Returns {total, by_status, by_category, by_urgency, ratings:[int,...]}.
         """
         ...
 
-    def save_report(self, report: SupportReport) -> SupportReport: ...
+    async def save_report(self, report: SupportReport) -> SupportReport: ...
 
-    def get_latest_report(self, tenant: str, scope: str = "tenant") -> SupportReport | None: ...
+    async def get_latest_report(self, tenant: str, scope: str = "tenant") -> SupportReport | None: ...
 
-    def list_reports(self, tenant: str, *, limit: int = 20) -> list[SupportReport]: ...
+    async def list_reports(self, tenant: str, *, limit: int = 20) -> list[SupportReport]: ...
 
     # --- RAG knowledge base ------------------------------------------------
-    def upsert_kb_chunks(
+    async def upsert_kb_chunks(
         self,
         tenant: str,
         kb_namespace: str,
@@ -138,10 +138,10 @@ class Store(Protocol):
         embedding)]. Returns the number upserted."""
         ...
 
-    def kb_stats(self, tenant: str | None = None) -> dict[str, int]:
+    async def kb_stats(self, tenant: str | None = None) -> dict[str, int]:
         """Chunk count per kb_namespace (optionally scoped to one tenant)."""
         ...
 
-    def kb_chunk_count(self) -> int:
+    async def kb_chunk_count(self) -> int:
         """Total KB chunk count across the DB (cheap, for /metrics.json)."""
         ...

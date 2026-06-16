@@ -12,7 +12,7 @@ a graph, a store, or an API key.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Callable
+from typing import Awaitable, Callable
 
 from .config import AIMode
 from .schemas import Role, Ticket, TicketResult, TicketStatus
@@ -136,14 +136,14 @@ def assert_transition(old: TicketStatus, new: TicketStatus) -> None:
 # --- glue -----------------------------------------------------------------
 
 
-def handle_user_message(
+async def handle_user_message(
     tenant: str,
     ticket_id: str,
     body: str,
     *,
     store: Store,
     ai_mode: AIMode,
-    invoke: Callable[[str], TicketResult],
+    invoke: Callable[[str], Awaitable[TicketResult]],
 ) -> Ticket:
     """Persist a user message, run the ai_mode policy, apply the transition.
 
@@ -155,7 +155,7 @@ def handle_user_message(
     store's tenant scoping already returns None for foreign rows, so a failed
     add_message short-circuits without leaking existence.
     """
-    ticket = store.get_ticket(tenant, ticket_id)
+    ticket = await store.get_ticket(tenant, ticket_id)
     if ticket is None:
         # Foreign / missing ticket: do nothing, surface what we (don't) have.
         return ticket  # type: ignore[return-value]
@@ -166,7 +166,7 @@ def handle_user_message(
     if ticket.status is TicketStatus.closed:
         return ticket
 
-    store.add_message(
+    await store.add_message(
         tenant,
         ticket_id,
         author_role=Role.user,
@@ -181,11 +181,11 @@ def handle_user_message(
     # `open`. Without this, decide()'s pending_human target would be an illegal
     # resolved → pending_human jump and assert_transition would raise.
     if ticket.status is TicketStatus.resolved:
-        reopened = store.set_status(tenant, ticket_id, TicketStatus.open)
+        reopened = await store.set_status(tenant, ticket_id, TicketStatus.open)
         if reopened is not None:
             ticket = reopened
 
-    result = invoke(body) if ai_mode is not AIMode.off else None
+    result = await invoke(body) if ai_mode is not AIMode.off else None
     decision = decide(ai_mode, result)
 
     # Inline triage persistence (Plan §2): the moment the graph classifies a live
@@ -195,7 +195,7 @@ def handle_user_message(
     triage = triage_fields(result)
     if triage is not None:
         intent, urgency, category = triage
-        store.set_intent_and_draft(
+        await store.set_intent_and_draft(
             tenant,
             ticket_id,
             intent=intent,
@@ -206,7 +206,7 @@ def handle_user_message(
 
     if decision.post_ai_message and decision.ai_answer is not None:
         # AI convention (steps 1-2): is_ai flag, author_sub="ai", role=manager.
-        store.add_message(
+        await store.add_message(
             tenant,
             ticket_id,
             author_role=Role.manager,
@@ -217,7 +217,7 @@ def handle_user_message(
 
     if decision.new_status != ticket.status:
         assert_transition(ticket.status, decision.new_status)
-        updated = store.set_status(tenant, ticket_id, decision.new_status)
+        updated = await store.set_status(tenant, ticket_id, decision.new_status)
         if updated is not None:
             ticket = updated
 
@@ -225,6 +225,6 @@ def handle_user_message(
     # even when the status did not change (the local `ticket` snapshot predates
     # set_intent_and_draft). Falls back to the snapshot if the row vanished.
     if triage is not None:
-        ticket = store.get_ticket(tenant, ticket_id) or ticket
+        ticket = await store.get_ticket(tenant, ticket_id) or ticket
 
     return ticket

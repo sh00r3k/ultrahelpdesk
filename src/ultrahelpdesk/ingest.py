@@ -130,7 +130,7 @@ def first_user_message(messages: list[WebhookMessage]) -> str | None:
 # --- ingest ----------------------------------------------------------------
 
 
-def ingest_webhook(store: Store, tenant: str, payload: WebhookTicket) -> str:
+async def ingest_webhook(store: Store, tenant: str, payload: WebhookTicket) -> str:
     """Idempotently upsert a pushed ticket; return its helpdesk ticket id.
 
     If `product_ai` is present (demo already triaged), we store its category
@@ -155,7 +155,7 @@ def ingest_webhook(store: Store, tenant: str, payload: WebhookTicket) -> str:
         classified = True
         log.debug("ingest: product_ai passthrough for %s/%s", tenant, payload.external_id)
 
-    ticket = store.upsert_external_ticket(
+    ticket = await store.upsert_external_ticket(
         tenant,
         source=tenant,
         external_id=payload.external_id,

@@ -93,9 +93,9 @@ def trace_insights_llm(insights_llm: Any, *, tenant: str) -> Any:
     a LangChain callback would see nothing; instead we open a Langfuse `trace`
     around the call via the v2 client and record input/output. When tracing is
     disabled (or the SDK is missing/misconfigured) the ORIGINAL callable is
-    returned unchanged — zero behaviour change. `insights_llm` is the
+    returned unchanged — zero behaviour change. `insights_llm` is the async
     `(system, user) -> Insights` callable; the returned wrapper has the same
-    signature."""
+    (async) signature."""
     if not settings.langfuse_enabled:
         return insights_llm
     try:
@@ -113,7 +113,7 @@ def trace_insights_llm(insights_llm: Any, *, tenant: str) -> Any:
         log.warning("langfuse client init failed; insights tracing disabled")
         return insights_llm
 
-    def _traced(system: str, user: str):
+    async def _traced(system: str, user: str):
         trace = lf.trace(
             name="insights-llm",
             metadata={"agent": "ultrahelpdesk", "tenant": tenant},
@@ -121,7 +121,7 @@ def trace_insights_llm(insights_llm: Any, *, tenant: str) -> Any:
             input={"system": system, "user": user},
         )
         try:
-            result = insights_llm(system, user)
+            result = await insights_llm(system, user)
         except Exception as exc:  # noqa: BLE001
             try:
                 trace.update(level="ERROR", status_message=str(exc))

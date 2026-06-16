@@ -160,21 +160,21 @@ def test_malformed_body_422(client):
 # --- idempotency ----------------------------------------------------------
 
 
-def test_idempotent_upsert(client, store):
+async def test_idempotent_upsert(client, store):
     _post(client, ACME, ACME_SECRET, acme_payload(external_id="dup"))
     r2 = _post(client, ACME, ACME_SECRET, acme_payload(external_id="dup", status="Решён"))
     assert r2.status_code == 200
-    tickets = store.list_tickets(ACME)
+    tickets = await store.list_tickets(ACME)
     assert len(tickets) == 1  # same external_id => one ticket
     assert tickets[0].status is TicketStatus.resolved  # updated in place
 
 
-def test_reingest_replaces_thread(client, store):
+async def test_reingest_replaces_thread(client, store):
     _post(client, ACME, ACME_SECRET, acme_payload(external_id="t"))
     r = _post(client, ACME, ACME_SECRET, acme_payload(external_id="t"))
     tid = r.json()["ticket_id"]
     # internal note is dropped; only the one user message remains, not duplicated
-    msgs = store.list_messages(ACME, tid)
+    msgs = await store.list_messages(ACME, tid)
     assert len([m for m in msgs if not m.is_ai]) == 2  # user + staff (both kept as rows)
 
 
@@ -198,31 +198,31 @@ def test_status_mapping_llm():
 # --- product_ai passthrough -----------------------------------------------
 
 
-def test_llm_product_ai_passthrough(client, store):
+async def test_llm_product_ai_passthrough(client, store):
     r = _post(client, LLM, LLM_SECRET, llm_payload())
     tid = r.json()["ticket_id"]
-    t = store.get_ticket(LLM, tid)
+    t = await store.get_ticket(LLM, tid)
     assert t.classified is True  # not re-drafted
     assert t.draft == "Please regenerate your API key in the dashboard."
     assert t.external_category == "auto"
 
 
-def test_ingest_without_product_ai_unclassified(store):
+async def test_ingest_without_product_ai_unclassified(store):
     payload = WebhookTicket.model_validate(acme_payload(external_id="u"))
-    tid = ingest_webhook(store, ACME, payload)
-    t = store.get_ticket(ACME, tid)
+    tid = await ingest_webhook(store, ACME, payload)
+    t = await store.get_ticket(ACME, tid)
     assert t.classified is False and t.draft is None
 
 
 # --- draft_only invariant: NEVER answers the product user -----------------
 
 
-def test_ingest_never_posts_answer_to_user(client, store):
+async def test_ingest_never_posts_answer_to_user(client, store):
     """Ingesting (even with product_ai) must not create an outbound user-facing
     AI message in the thread; the product user's thread is unchanged by us."""
     r = _post(client, LLM, LLM_SECRET, llm_payload(external_id="x"))
     tid = r.json()["ticket_id"]
-    msgs = store.list_messages(LLM, tid)
+    msgs = await store.list_messages(LLM, tid)
     # exactly the messages the product sent; no helpdesk-authored "ai" reply added.
     # a user turn now surfaces the opener identity (opened_by="u-9") rather than
     # the bare role word "user".

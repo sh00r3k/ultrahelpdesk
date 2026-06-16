@@ -21,7 +21,7 @@ from ultrahelpdesk.store import InMemoryStore
 _AXES = ["password", "billing", "api"]
 
 
-def fake_embed(texts: list[str]) -> list[list[float]]:
+async def fake_embed(texts: list[str]) -> list[list[float]]:
     out: list[list[float]] = []
     for t in texts:
         low = t.lower()
@@ -63,32 +63,32 @@ def test_faq_skips_empty_entries():
 # --- ingest idempotency ---------------------------------------------------
 
 
-def test_ingest_upserts_and_is_idempotent():
+async def test_ingest_upserts_and_is_idempotent():
     store = InMemoryStore()
     entries = [
         {"doc_id": "kb1", "question": "Reset password?", "answer": "Settings page."},
         {"doc_id": "kb2", "question": "Billing cycle?", "answer": "Monthly billing."},
     ]
-    r1 = ingest_entries(store, "acme", "acme", entries, embedder=fake_embed)
+    r1 = await ingest_entries(store, "acme", "acme", entries, embedder=fake_embed)
     assert r1 == {"docs": 2, "chunks": 2, "upserted": 2}
-    assert store.kb_chunk_count() == 2
+    assert await store.kb_chunk_count() == 2
     # Re-ingest the SAME docs -> overwrite, not duplicate.
-    r2 = ingest_entries(store, "acme", "acme", entries, embedder=fake_embed)
+    r2 = await ingest_entries(store, "acme", "acme", entries, embedder=fake_embed)
     assert r2["upserted"] == 2
-    assert store.kb_chunk_count() == 2  # still 2, idempotent on the chunk key
-    assert store.kb_stats("acme") == {"acme": 2}
+    assert await store.kb_chunk_count() == 2  # still 2, idempotent on the chunk key
+    assert await store.kb_stats("acme") == {"acme": 2}
 
 
-def test_ingest_namespace_isolation():
+async def test_ingest_namespace_isolation():
     store = InMemoryStore()
-    ingest_entries(
+    await ingest_entries(
         store,
         "acme",
         "acme",
         [{"doc_id": "d", "text": "alpha beta gamma delta epsilon"}],
         embedder=fake_embed,
     )
-    ingest_entries(
+    await ingest_entries(
         store,
         "demo",
         "demo",
@@ -96,14 +96,14 @@ def test_ingest_namespace_isolation():
         embedder=fake_embed,
     )
     # Same doc_id, different (tenant, namespace) -> distinct rows.
-    assert store.kb_chunk_count() == 2
-    assert store.kb_stats("acme") == {"acme": 1}
-    assert store.kb_stats() == {"demo": 1, "acme": 1}
+    assert await store.kb_chunk_count() == 2
+    assert await store.kb_stats("acme") == {"acme": 1}
+    assert await store.kb_stats() == {"demo": 1, "acme": 1}
 
 
-def test_ingest_empty_returns_zeros():
+async def test_ingest_empty_returns_zeros():
     store = InMemoryStore()
-    assert ingest_entries(store, "t", "t", [], embedder=fake_embed) == {
+    assert await ingest_entries(store, "t", "t", [], embedder=fake_embed) == {
         "docs": 0,
         "chunks": 0,
         "upserted": 0,
@@ -117,39 +117,63 @@ class _FakeCursor:
     def __init__(self, rows):
         self._rows = rows
 
-    def fetchall(self):
+    async def fetchall(self):
         return self._rows
 
 
 class _FakeConn:
-    """Stand-in psycopg conn: ranks an in-memory corpus by cosine to the query
-    vector, exactly as the real `embedding <=> %s` ORDER BY would, so we test the
-    retriever's param-shaping + score mapping without Postgres."""
+    """Stand-in async psycopg conn: ranks an in-memory corpus by cosine to the
+    query vector, exactly as the real `embedding <=> %s` ORDER BY would, so we
+    test the retriever's param-shaping + score mapping without Postgres."""
 
-    def __init__(self, corpus, embedder):
+    def __init__(self, corpus, embedder, recorder):
         self.corpus = corpus  # list[(doc_id, chunk_id, text)]
         self.embedder = embedder
-        self.last_sql = None
-        self.last_params = None
+        self.recorder = recorder
+        self.row_factory = None
 
-    def __enter__(self):
+    async def __aenter__(self):
         return self
 
-    def __exit__(self, *a):
+    async def __aexit__(self, *a):
         return None
 
-    def execute(self, sql, params):
-        self.last_sql, self.last_params = sql, params
+    async def execute(self, sql, params):
+        self.recorder["last_sql"], self.recorder["last_params"] = sql, params
         # params: (vec_literal, tenant, ns, vec_literal, k)
         qvec = _parse_literal(params[0])
         k = params[-1]
         scored = []
         for doc_id, chunk_id, text in self.corpus:
-            dvec = self.embedder([text])[0]
+            dvec = (await self.embedder([text]))[0]
             dist = 1.0 - _cosine(qvec, dvec)
             scored.append({"doc_id": doc_id, "chunk_id": chunk_id, "text": text, "distance": dist})
         scored.sort(key=lambda r: r["distance"])
         return _FakeCursor(scored[:k])
+
+
+class _FakePool:
+    """Minimal AsyncConnectionPool stand-in: .connection() yields one fake conn."""
+
+    def __init__(self, conn):
+        self._conn = conn
+
+    def connection(self):
+        return self._conn
+
+
+class _BoomPool:
+    """A pool whose .connection() raises on entry — simulates DB down."""
+
+    def connection(self):
+        class _Ctx:
+            async def __aenter__(self):
+                raise RuntimeError("db down")
+
+            async def __aexit__(self, *a):
+                return None
+
+        return _Ctx()
 
 
 def _parse_literal(lit: str) -> list[float]:
@@ -163,53 +187,52 @@ def _cosine(a, b):
     return dot / (na * nb) if na and nb else 0.0
 
 
-def test_pgvector_ranks_by_cosine_scoped_to_namespace():
+async def test_pgvector_ranks_by_cosine_scoped_to_namespace():
     corpus = [
         ("pw", "0", "Reset your password from account settings"),
         ("bill", "0", "Our billing cycle runs monthly"),
         ("api", "0", "Create an api key in the dashboard"),
     ]
-    conn = _FakeConn(corpus, fake_embed)
+    rec: dict = {}
+    conn = _FakeConn(corpus, fake_embed, rec)
     r = PgVectorRetriever(
-        conn_factory=lambda: conn, tenant_id="acme", kb_namespace="acme", embedder=fake_embed
+        pool=_FakePool(conn), tenant_id="acme", kb_namespace="acme", embedder=fake_embed
     )
-    hits = r.search("how do I reset my password", k=2)
+    hits = await r.search("how do I reset my password", k=2)
     assert hits and hits[0].doc_id == "pw"
     assert all(0.0 <= h.score <= 1.0 for h in hits)
     # tenant + namespace are bound into the parameterized SQL (no interpolation).
-    assert "%s::vector" in conn.last_sql
-    assert conn.last_params[1] == "acme" and conn.last_params[2] == "acme"
+    assert "%s::vector" in rec["last_sql"]
+    assert rec["last_params"][1] == "acme" and rec["last_params"][2] == "acme"
 
 
-def test_pgvector_empty_query_returns_empty():
-    conn = _FakeConn([], fake_embed)
-    r = PgVectorRetriever(
-        conn_factory=lambda: conn, tenant_id="t", kb_namespace="t", embedder=fake_embed
-    )
-    assert r.search("   ") == []
+async def test_pgvector_empty_query_returns_empty():
+    conn = _FakeConn([], fake_embed, {})
+    r = PgVectorRetriever(pool=_FakePool(conn), tenant_id="t", kb_namespace="t", embedder=fake_embed)
+    assert await r.search("   ") == []
 
 
-def test_pgvector_graceful_fallback_when_embedding_fails():
-    def boom(texts):
+async def test_pgvector_graceful_fallback_when_embedding_fails():
+    async def boom(texts):
         raise RuntimeError("ollama down")
 
-    conn = _FakeConn([("d", "0", "x")], boom)
-    r = PgVectorRetriever(conn_factory=lambda: conn, tenant_id="t", kb_namespace="t", embedder=boom)
+    conn = _FakeConn([("d", "0", "x")], boom, {})
+    r = PgVectorRetriever(pool=_FakePool(conn), tenant_id="t", kb_namespace="t", embedder=boom)
     # Embedding failure -> [] (caller can fall back), never raises.
-    assert r.search("anything") == []
+    assert await r.search("anything") == []
 
 
-def test_fallback_retriever_uses_backup_when_primary_empty():
+async def test_fallback_retriever_uses_backup_when_primary_empty():
     backup = InMemoryRetriever()
     backup.add("d1", "0", "Reset your password from settings")
     primary_empty = PgVectorRetriever(
-        conn_factory=lambda: (_ for _ in ()).throw(RuntimeError("db down")),
+        pool=_BoomPool(),
         tenant_id="t",
         kb_namespace="t",
         embedder=fake_embed,
     )
     fr = FallbackRetriever(primary=primary_empty, backup=backup)
-    hits = fr.search("reset password", k=2)
+    hits = await fr.search("reset password", k=2)
     assert hits and hits[0].doc_id == "d1"
 
 

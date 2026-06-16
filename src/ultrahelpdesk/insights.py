@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Callable
+from typing import Awaitable, Callable
 from uuid import uuid4
 
 from .config import NODE_TIERS
@@ -32,8 +32,8 @@ log = logging.getLogger("ultrahelpdesk.insights")
 # --- gathering ------------------------------------------------------------
 
 
-def _first_user_text(store: Store, tenant: str, ticket: Ticket) -> str:
-    for m in store.list_messages(tenant, ticket.id):
+async def _first_user_text(store: Store, tenant: str, ticket: Ticket) -> str:
+    for m in await store.list_messages(tenant, ticket.id):
         if m.author_role is Role.user and not m.is_ai:
             return m.body
     return ticket.subject or ""
@@ -42,14 +42,14 @@ def _first_user_text(store: Store, tenant: str, ticket: Ticket) -> str:
 # --- clustering -----------------------------------------------------------
 
 
-def _cluster_by_embedding(
+async def _cluster_by_embedding(
     items: list[tuple[str, str]], embedder: Embedder, *, threshold: float = 0.78
 ) -> list[list[tuple[str, str]]]:
     """Greedy single-pass cosine clustering. items = [(ticket_id, text)].
 
     O(n·k) over k existing centroids — fine for the capped batch sizes here and
     keeps us free of numpy/sklearn. Returns clusters of (ticket_id, text)."""
-    vectors = embedder([t for _, t in items])
+    vectors = await embedder([t for _, t in items])
     clusters: list[list[tuple[str, str]]] = []
     centroids: list[list[float]] = []
     for (tid, text), vec in zip(items, vectors):
@@ -66,14 +66,14 @@ def _cluster_by_embedding(
     return clusters
 
 
-def _cluster_by_category(
+async def _cluster_by_category(
     store: Store, tenant: str, tickets: list[Ticket]
 ) -> list[list[tuple[str, str]]]:
     """Fallback grouping by (external_category, intent) when embeddings fail."""
     groups: dict[tuple[str, str], list[tuple[str, str]]] = {}
     for t in tickets:
         key = (t.external_category or "unclassified", t.intent or "unknown")
-        groups.setdefault(key, []).append((t.id, _first_user_text(store, tenant, t)))
+        groups.setdefault(key, []).append((t.id, await _first_user_text(store, tenant, t)))
     return list(groups.values())
 
 
@@ -140,13 +140,13 @@ def _dev_tasks_from_clusters(summaries: list[dict]) -> list[DevTask]:
 
 # --- LLM pass -------------------------------------------------------------
 
-InsightsLLM = Callable[[str, str], Insights]  # (system, user) -> Insights
+InsightsLLM = Callable[[str, str], Awaitable[Insights]]  # async (system, user) -> Insights
 
 
-def _default_llm(system: str, user: str) -> Insights:
+async def _default_llm(system: str, user: str) -> Insights:
     from .llm import parse_structured
 
-    result, _cost = parse_structured(
+    result, _cost = await parse_structured(
         node="insights",
         tier=NODE_TIERS["resolve"],
         system=system,
@@ -207,7 +207,7 @@ def _render_markdown(insights: Insights, stats) -> str:
 # --- entrypoint -----------------------------------------------------------
 
 
-def generate_insights(
+async def generate_insights(
     store: Store,
     tenant: str,
     *,
@@ -231,7 +231,7 @@ def generate_insights(
     run_llm = trace_insights_llm(llm or _default_llm, tenant=tenant)
     embed_fn = embedder or _real_embed
 
-    tickets = [t for t in store.list_tickets_for_analysis(tenant) if t.created_at >= start][
+    tickets = [t for t in await store.list_tickets_for_analysis(tenant) if t.created_at >= start][
         :max_tickets
     ]
 
@@ -239,23 +239,23 @@ def generate_insights(
     # category and dev-category tickets surface as dev tasks (decision 3).
     category_of = {t.id: (t.external_category or "unclassified") for t in tickets}
 
-    items = [(t.id, _first_user_text(store, tenant, t)) for t in tickets]
+    items = [(t.id, await _first_user_text(store, tenant, t)) for t in tickets]
     items = [(tid, txt) for tid, txt in items if txt and txt.strip()]
 
     clusters: list[list[tuple[str, str]]]
     if items:
         try:
-            clusters = _cluster_by_embedding(items, embed_fn)
+            clusters = await _cluster_by_embedding(items, embed_fn)
         except Exception:
             log.warning("insights: embedding failed, falling back to category grouping")
-            clusters = _cluster_by_category(store, tenant, tickets)
+            clusters = await _cluster_by_category(store, tenant, tickets)
     else:
         clusters = []
 
     summaries = [_summarise_cluster(c, category_of) for c in clusters]
     summaries.sort(key=lambda s: s["count"], reverse=True)
 
-    stats = tenant_stats(store, tenant)
+    stats = await tenant_stats(store, tenant)
     if summaries:
         user = "Ticket clusters (most frequent first):\n" + "\n".join(
             f"- category={s['category']} count={s['count']} ids={s['ticket_ids']}"
@@ -263,7 +263,7 @@ def generate_insights(
             for s in summaries[:25]
         )
         try:
-            insights = run_llm(_SYSTEM, user)
+            insights = await run_llm(_SYSTEM, user)
         except Exception:
             log.exception("insights: LLM pass failed; emitting cluster-only report")
             insights = Insights(
@@ -295,7 +295,7 @@ def generate_insights(
         stats=report_stats,
         created_at=now,
     )
-    store.save_report(report)
+    await store.save_report(report)
     from . import metrics
 
     metrics.mark_insights()

@@ -22,18 +22,18 @@ SECRET = "z" * 40
 OPS = "ops-shared-fleet-secret-at-least-32-bytes!!"
 
 
-def fake_embed(texts):
+async def fake_embed(texts):
     return [[float(len(t) % 7), 1.0, 0.5] for t in texts]
 
 
 @pytest.fixture
-def store() -> InMemoryStore:
+async def store() -> InMemoryStore:
     s = InMemoryStore()
     s.add_tenant(
         Tenant(id=T, name="LLM", hmac_secret=SECRET, ai_mode=AIMode.draft_only, kb_namespace=T)
     )
     for i, st in enumerate([TicketStatus.open, TicketStatus.pending_human, TicketStatus.resolved]):
-        s.upsert_external_ticket(
+        await s.upsert_external_ticket(
             T,
             source=T,
             external_id=f"e{i}",
@@ -111,7 +111,10 @@ def test_metrics_marks_analyze(client):
     import ultrahelpdesk.analysis as analysis
     from ultrahelpdesk.schemas import TicketResult
 
-    analysis._default_invoke = lambda *a, **k: lambda text: TicketResult(ticket_id="x")
+    async def _fake_inv(text):
+        return TicketResult(ticket_id="x")
+
+    analysis._default_invoke = lambda *a, **k: _fake_inv
     client.post(f"/admin/analyze?tenant={T}", headers=_ops())
     body = client.get("/metrics.json").json()
     assert body["last_analyze_at"] is not None

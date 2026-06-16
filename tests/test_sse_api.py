@@ -170,9 +170,9 @@ def test_manager_reply_publishes_message_and_status(client, fresh_store) -> None
 # --- staff thread shape (GET /tickets/{id}) -------------------------------
 
 
-def test_get_ticket_thread_shape(client, fresh_store) -> None:
+async def test_get_ticket_thread_shape(client, fresh_store) -> None:
     s = fresh_store
-    s.upsert_external_ticket(
+    await s.upsert_external_ticket(
         TENANT,
         source=TENANT,
         external_id="e1",
@@ -181,8 +181,8 @@ def test_get_ticket_thread_shape(client, fresh_store) -> None:
         external_category="technical",
         messages=[{"body": "it crashes"}],
     )
-    tid = s.list_tickets(TENANT)[0].id
-    s.set_intent_and_draft(
+    tid = (await s.list_tickets(TENANT))[0].id
+    await s.set_intent_and_draft(
         TENANT,
         tid,
         intent="technical+human",
@@ -202,17 +202,17 @@ def test_get_ticket_thread_shape(client, fresh_store) -> None:
     assert [m["body"] for m in body["messages"]] == ["it crashes"]
 
 
-def test_get_ticket_thread_cross_tenant_404(client, fresh_store) -> None:
+async def test_get_ticket_thread_cross_tenant_404(client, fresh_store) -> None:
     s = fresh_store
-    s.create_ticket(TENANT, subject="S", opened_by="u1", body="b")
-    tid = s.list_tickets(TENANT)[0].id
+    await s.create_ticket(TENANT, subject="S", opened_by="u1", body="b")
+    tid = (await s.list_tickets(TENANT))[0].id
     other_mgr = _mint(OTHER, OTHER_SECRET, sub="m9", role="manager")
     assert client.get(f"/tickets/{tid}", headers=_auth(other_mgr)).status_code == 404
 
 
-def test_get_ticket_thread_user_role_403(client, fresh_store) -> None:
+async def test_get_ticket_thread_user_role_403(client, fresh_store) -> None:
     s = fresh_store
-    s.create_ticket(TENANT, subject="S", opened_by="u1", body="b")
-    tid = s.list_tickets(TENANT)[0].id
+    await s.create_ticket(TENANT, subject="S", opened_by="u1", body="b")
+    tid = (await s.list_tickets(TENANT))[0].id
     utok = _mint(TENANT, SECRET, sub="u1", role="user")
     assert client.get(f"/tickets/{tid}", headers=_auth(utok)).status_code == 403

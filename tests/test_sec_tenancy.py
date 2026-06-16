@@ -117,7 +117,7 @@ def test_http_B_user_mine_excludes_A_tickets_same_sub(client: TestClient) -> Non
     assert body == [], f"user B (same sub) saw tenant A tickets: {body}"
 
 
-def test_http_reply_does_not_mutate_A_ticket_state(client: TestClient) -> None:
+async def test_http_reply_does_not_mutate_A_ticket_state(client: TestClient) -> None:
     """A blocked cross-tenant reply must leave A's ticket untouched (no message,
     no status change)."""
     tid = _open_A_ticket(client)
@@ -129,7 +129,7 @@ def test_http_reply_does_not_mutate_A_ticket_state(client: TestClient) -> None:
     assert len(a_view) == 1
     assert a_view[0]["status"] == TicketStatus.open  # still open, not resolved
     # The store still has exactly the one opening user message, no B intrusion.
-    msgs = api.store.list_messages(A, tid)
+    msgs = await api.store.list_messages(A, tid)
     assert len(msgs) == 1 and msgs[0].is_ai is False
     assert all(m.body != "intrusion" for m in msgs)
 
@@ -155,43 +155,43 @@ def test_http_B_user_message_does_not_leak_messages(client: TestClient) -> None:
 # === Store layer: tenant=B against A-owned ticket =========================
 
 
-def test_store_get_ticket_cross_tenant_none(store: InMemoryStore) -> None:
-    ticket, _ = store.create_ticket(A, subject="s", opened_by="uA", body="b")
-    assert store.get_ticket(B, ticket.id) is None
+async def test_store_get_ticket_cross_tenant_none(store: InMemoryStore) -> None:
+    ticket, _ = await store.create_ticket(A, subject="s", opened_by="uA", body="b")
+    assert await store.get_ticket(B, ticket.id) is None
 
 
-def test_store_list_tickets_cross_tenant_empty(store: InMemoryStore) -> None:
-    store.create_ticket(A, subject="s", opened_by="uA", body="b")
-    assert store.list_tickets(B) == []
-    assert store.list_tickets(B, status=TicketStatus.open) == []
+async def test_store_list_tickets_cross_tenant_empty(store: InMemoryStore) -> None:
+    await store.create_ticket(A, subject="s", opened_by="uA", body="b")
+    assert await store.list_tickets(B) == []
+    assert await store.list_tickets(B, status=TicketStatus.open) == []
 
 
-def test_store_list_user_tickets_same_sub_isolated(store: InMemoryStore) -> None:
-    store.create_ticket(A, subject="s", opened_by="shared", body="b")
-    assert store.list_user_tickets(B, "shared") == []
+async def test_store_list_user_tickets_same_sub_isolated(store: InMemoryStore) -> None:
+    await store.create_ticket(A, subject="s", opened_by="shared", body="b")
+    assert await store.list_user_tickets(B, "shared") == []
 
 
-def test_store_add_message_cross_tenant_returns_none_no_mutation(store: InMemoryStore) -> None:
-    ticket, _ = store.create_ticket(A, subject="s", opened_by="uA", body="b")
-    before = len(store.list_messages(A, ticket.id))
-    res = store.add_message(
+async def test_store_add_message_cross_tenant_returns_none_no_mutation(store: InMemoryStore) -> None:
+    ticket, _ = await store.create_ticket(A, subject="s", opened_by="uA", body="b")
+    before = len(await store.list_messages(A, ticket.id))
+    res = await store.add_message(
         B, ticket.id, author_role=Role.manager, author_sub="mB", body="intrusion"
     )
     assert res is None
-    assert len(store.list_messages(A, ticket.id)) == before
-    assert all(m.body != "intrusion" for m in store.list_messages(A, ticket.id))
+    assert len(await store.list_messages(A, ticket.id)) == before
+    assert all(m.body != "intrusion" for m in await store.list_messages(A, ticket.id))
 
 
-def test_store_set_status_cross_tenant_returns_none_no_mutation(store: InMemoryStore) -> None:
-    ticket, _ = store.create_ticket(A, subject="s", opened_by="uA", body="b")
-    res = store.set_status(B, ticket.id, TicketStatus.closed)
+async def test_store_set_status_cross_tenant_returns_none_no_mutation(store: InMemoryStore) -> None:
+    ticket, _ = await store.create_ticket(A, subject="s", opened_by="uA", body="b")
+    res = await store.set_status(B, ticket.id, TicketStatus.closed)
     assert res is None
-    assert store.get_ticket(A, ticket.id).status == TicketStatus.open
+    assert (await store.get_ticket(A, ticket.id)).status == TicketStatus.open
 
 
-def test_store_list_messages_cross_tenant_empty(store: InMemoryStore) -> None:
-    ticket, _ = store.create_ticket(A, subject="s", opened_by="uA", body="secret body")
-    assert store.list_messages(B, ticket.id) == []
+async def test_store_list_messages_cross_tenant_empty(store: InMemoryStore) -> None:
+    ticket, _ = await store.create_ticket(A, subject="s", opened_by="uA", body="secret body")
+    assert await store.list_messages(B, ticket.id) == []
 
 
 # === Isolation lives in one place (structural) ============================

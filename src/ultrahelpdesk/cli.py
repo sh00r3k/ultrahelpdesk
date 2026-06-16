@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import secrets
 import sys
 
@@ -10,6 +11,7 @@ import psycopg
 
 from .config import AIMode, settings
 from .store import PgStore
+from .store.pg import DDL
 
 
 def _provision_tenant(
@@ -27,11 +29,14 @@ def _provision_tenant(
     stores it in its own secret store and signs per-tenant HS256 tokens with it;
     the helpdesk only verifies. Idempotent: re-running keeps the existing secret
     unless a new one is explicitly passed. Parameterized SQL only.
+
+    Synchronous one-off (an operator command, not on a server loop): it opens a
+    single sync psycopg connection, ensures the schema exists, and upserts the row.
     """
     mode = AIMode(ai_mode)  # validate against the enum (raises ValueError otherwise)
     ns = kb_namespace if kb_namespace is not None else tenant_id
-    PgStore(dsn).init_schema()  # ensure tables exist before insert
     with psycopg.connect(dsn, autocommit=True) as conn:
+        conn.execute(DDL)  # ensure tables exist before insert (idempotent DDL)
         existing = conn.execute(
             "SELECT hmac_secret FROM tenant WHERE id = %s", (tenant_id,)
         ).fetchone()
@@ -47,6 +52,21 @@ def _provision_tenant(
             (tenant_id, name, secret, mode.value, ns),
         )
     return tenant_id, secret
+
+
+async def _with_pg_store(dsn: str, fn):
+    """Open an async pool for `dsn`, build a PgStore, run `await fn(store)`.
+
+    Used by the CLI commands that drive the now-async store/analysis/insights/
+    ingest pipelines off any server loop. The pool is opened for the command's
+    duration only and closed on exit."""
+    from types import SimpleNamespace
+
+    from agentkit.db import pg_pool
+
+    async with pg_pool(SimpleNamespace(database_url=dsn, database_name="helpdesk")) as pool:
+        store = await PgStore.create(pool)
+        return await fn(store)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -156,13 +176,15 @@ def main(argv: list[str] | None = None) -> int:
         from .kb_ingest import ingest_entries
 
         dsn = args.database_url or settings.database_url
-        store = PgStore(dsn)
-        store.init_schema()
         with open(args.file, encoding="utf-8") as fh:
             doc = json.load(fh)
         ns = args.kb_namespace or doc.get("kb_namespace") or args.tenant
         entries = doc.get("entries", [])
-        result = ingest_entries(store, args.tenant, ns, entries)
+
+        async def _run(store):
+            return await ingest_entries(store, args.tenant, ns, entries)
+
+        result = asyncio.run(_with_pg_store(dsn, _run))
         print(
             f"[kb-ingest] tenant={args.tenant} ns={ns} "
             f"docs={result['docs']} chunks={result['chunks']} upserted={result['upserted']}"
@@ -178,8 +200,6 @@ def main(argv: list[str] | None = None) -> int:
         from .kb_ingest import ingest_entries
 
         dsn = settings.database_url
-        store = PgStore(dsn)
-        store.init_schema()
         root = Path(args.path)
         files = sorted(root.rglob("*.md")) if root.is_dir() else [root]
         entries = [
@@ -188,7 +208,11 @@ def main(argv: list[str] | None = None) -> int:
         # Namespace defaults to the directory name; override via env-provisioned
         # tenant kb_namespace by using `kb-ingest` instead when that matters.
         ns = root.name if root.is_dir() else root.stem
-        result = ingest_entries(store, ns, ns, entries)
+
+        async def _run(store):
+            return await ingest_entries(store, ns, ns, entries)
+
+        result = asyncio.run(_with_pg_store(dsn, _run))
         print(f"[ingest] ns={ns} files={len(entries)} chunks={result['chunks']}")
         print(json.dumps(result))
         return 0
@@ -202,9 +226,11 @@ def main(argv: list[str] | None = None) -> int:
         from .analysis import analyze_tenant
 
         dsn = args.database_url or settings.database_url
-        store = PgStore(dsn)
-        store.init_schema()
-        done = analyze_tenant(store, args.tenant, limit=args.limit)
+
+        async def _run(store):
+            return await analyze_tenant(store, args.tenant, limit=args.limit, pool=store.pool)
+
+        done = asyncio.run(_with_pg_store(dsn, _run))
         print(f"[analyze] tenant={args.tenant} classified={done}")
         return 0
 
@@ -213,9 +239,13 @@ def main(argv: list[str] | None = None) -> int:
         from .insights import generate_insights
 
         dsn = args.database_url or settings.database_url
-        store = PgStore(dsn)
-        store.init_schema()
-        report = generate_insights(store, args.tenant, period_days=_parse_period_days(args.period))
+
+        async def _run(store):
+            return await generate_insights(
+                store, args.tenant, period_days=_parse_period_days(args.period)
+            )
+
+        report = asyncio.run(_with_pg_store(dsn, _run))
         print(f"[insights] tenant={args.tenant} report={report.id}")
         print(report.markdown)
         return 0
@@ -224,14 +254,15 @@ def main(argv: list[str] | None = None) -> int:
         from .pgsource import PgSource
 
         dsn = args.database_url or settings.database_url
-        store = PgStore(dsn)
-        store.init_schema()
         src = PgSource(args.source_dsn)
         tenant = args.tenant or args.product
-        if args.product == "acme":
-            n = src.backfill_acme(store, tenant, limit=args.limit)
-        else:
-            n = src.backfill_demo(store, tenant, limit=args.limit)
+
+        async def _run(store):
+            if args.product == "acme":
+                return await src.backfill_acme(store, tenant, limit=args.limit)
+            return await src.backfill_demo(store, tenant, limit=args.limit)
+
+        n = asyncio.run(_with_pg_store(dsn, _run))
         print(f"[backfill] product={args.product} tenant={tenant} tickets={n}")
         return 0
     return 1

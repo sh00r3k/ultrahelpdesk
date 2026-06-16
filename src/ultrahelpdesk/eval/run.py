@@ -9,6 +9,7 @@ Extend with an LLM-judge for answer relevance (ADR-0005).
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 
@@ -30,7 +31,8 @@ def run_eval() -> int:
     cases = [json.loads(line) for line in GOLDEN.read_text().splitlines() if line.strip()]
     passed = 0
     for case in cases:
-        result = to_result(graph.invoke({"ticket_id": "eval", "text": case["text"]}))
+        final = asyncio.run(graph.ainvoke({"ticket_id": "eval", "text": case["text"]}))
+        result = to_result(final)
         ok = result.classification is not None and (
             result.classification.category.value == case["expected_category"]
         )
