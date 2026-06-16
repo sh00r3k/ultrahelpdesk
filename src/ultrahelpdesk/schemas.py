@@ -12,7 +12,7 @@ from enum import StrEnum
 
 from pydantic import BaseModel, Field
 
-from .config import AIMode
+from .pricing import AIMode
 
 
 class Role(StrEnum):
@@ -165,6 +165,7 @@ class TicketResult(BaseModel):
     escalated: bool = False
     escalation_summary: str | None = None
     total_cost_usd: float = 0.0
+    over_budget: bool = False  # True when total_cost_usd exceeded the per-ticket soft budget
     trace_id: str | None = None
 
 
@@ -187,7 +188,7 @@ class WebhookMessage(BaseModel):
     """
 
     author: str  # user | staff | bot | ai
-    body: str
+    body: str = Field(max_length=100_000)  # SEC-06: cap untrusted pushed message bodies
     is_internal: bool = False
     created_at: datetime | None = None
 
@@ -208,7 +209,7 @@ class WebhookTicket(BaseModel):
 
     event: WebhookEvent
     external_id: str
-    subject: str = ""
+    subject: str = Field("", max_length=2_000)  # SEC-06: cap untrusted pushed subject
     status: str = ""
     category: str | None = None
     rating: int | None = None

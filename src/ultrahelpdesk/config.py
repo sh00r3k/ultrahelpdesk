@@ -1,59 +1,39 @@
-"""Configuration and the model-tier / pricing table.
+"""Configuration (framework/infra Settings).
 
-The tier table is the heart of the cost-performance story: each agent node is
-mapped to the cheapest model that does its job well, and pricing is colocated so
-cost-per-request can be computed from token usage with no external lookup.
+The pure model-tier / pricing table and the per-tenant AI policy enum now live
+in the framework-free `pricing` module (ARCH-001 / ARCH-004) so importing a
+domain type never drags in agentkit / pydantic-settings. They are re-exported
+here for backward compatibility — existing `from .config import AIMode,
+ModelTier, NODE_TIERS, HAIKU, ...` call sites keep working unchanged.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from enum import StrEnum
-
 from agentkit import BaseAgentSettings
 from pydantic import AliasChoices, Field, computed_field
 
+# Backward-compatible re-exports — the canonical home is `.pricing` (framework-free).
+from .pricing import (
+    GATEWAY_STRUCTURED_MODEL,
+    HAIKU,
+    NODE_TIERS,
+    OPUS,
+    SONNET,
+    AIMode,
+    ModelTier,
+)
 
-class AIMode(StrEnum):
-    """How the AI first-responder behaves for a tenant (per-tenant setting)."""
-
-    off = "off"  # pure human helpdesk; no AI
-    draft_only = "draft_only"  # AI drafts a reply; a manager reviews & sends
-    autoresolve = "autoresolve"  # AI answers the user directly, escalates when unsure
-
-
-@dataclass(frozen=True)
-class ModelTier:
-    """A model plus its published price, so we can cost a request from usage."""
-
-    model_id: str
-    input_usd_per_mtok: float
-    output_usd_per_mtok: float
-
-    def cost_usd(self, input_tokens: int, output_tokens: int) -> float:
-        return (
-            input_tokens / 1_000_000 * self.input_usd_per_mtok
-            + output_tokens / 1_000_000 * self.output_usd_per_mtok
-        )
-
-
-# Gateway model registry (gateway.example.com) exposes only `claude-sonnet` from the
-# Claude family, and it is the one that reliably does schema-constrained output.
-# Tiers therefore collapse onto it; pricing is the gateway estimate for sonnet.
-# (If the gateway later registers a cheaper structured-capable model, point the
-# narrow nodes at it here — the tier indirection is preserved for exactly that.)
-GATEWAY_STRUCTURED_MODEL = "claude-sonnet"
-HAIKU = ModelTier(GATEWAY_STRUCTURED_MODEL, input_usd_per_mtok=3.0, output_usd_per_mtok=15.0)
-SONNET = ModelTier(GATEWAY_STRUCTURED_MODEL, input_usd_per_mtok=3.0, output_usd_per_mtok=15.0)
-OPUS = ModelTier(GATEWAY_STRUCTURED_MODEL, input_usd_per_mtok=3.0, output_usd_per_mtok=15.0)
-
-# Node → tier mapping (see ADR-0003). All map to the gateway structured model.
-NODE_TIERS: dict[str, ModelTier] = {
-    "classify": HAIKU,
-    "resolve": SONNET,
-    "escalate": HAIKU,
-    "resolve_high_stakes": OPUS,
-}
+__all__ = [
+    "GATEWAY_STRUCTURED_MODEL",
+    "HAIKU",
+    "NODE_TIERS",
+    "OPUS",
+    "SONNET",
+    "AIMode",
+    "ModelTier",
+    "Settings",
+    "settings",
+]
 
 
 class Settings(BaseAgentSettings):
@@ -75,9 +55,7 @@ class Settings(BaseAgentSettings):
         validation_alias=AliasChoices("embed_model", "embeddings_model"),
     )
     # agentkit.verify_token (ops/fleet JWT) reads jwt_secret — alias to OPS_JWT_SECRET.
-    jwt_secret: str = Field(
-        "", validation_alias=AliasChoices("jwt_secret", "ops_jwt_secret")
-    )
+    jwt_secret: str = Field("", validation_alias=AliasChoices("jwt_secret", "ops_jwt_secret"))
     # agentkit.LLMClient.parse/complete enforce a PER-CALL cost ceiling (agentkit
     # default 0.10). The helpdesk's resolve node uses claude-sonnet with a grounded
     # KB context, which can legitimately exceed $0.10 on a large context — raise the
@@ -119,6 +97,7 @@ class Settings(BaseAgentSettings):
     @property
     def database_url(self) -> str:
         return self.db_dsn
+
     ultrahelpdesk_max_cost_per_ticket: float = 0.05
     otel_exporter_otlp_endpoint: str = ""
     # When true, the FastAPI app's lifespan swaps the dev InMemoryStore for a
@@ -152,6 +131,22 @@ class Settings(BaseAgentSettings):
     scheduler_cron_minute: int = 0
     # Insights window the scheduled generate pass covers, in days.
     scheduler_insights_period_days: int = 30
+    # --- HTTP server + CORS (consumed by the api/composition + cli serve) -----
+    # Bind address for the ASGI server (`helpdesk serve`); read from HOST/PORT so
+    # the prod container can pin them without code edits. web_concurrency mirrors
+    # the gunicorn/uvicorn worker count env (1 keeps the in-process scheduler
+    # single-runner; >1 expects scheduler_enabled=false on the extra replicas).
+    host: str = "0.0.0.0"
+    port: int = 8000
+    web_concurrency: int = 1
+    # CORS allowlist for the browser widget/staff console. Empty = same-origin
+    # only (the api layer must NEVER fall back to "*"). Supply the exact origins
+    # (scheme+host+port) in prod, e.g. ["https://app.example.com"].
+    cors_allow_origins: list[str] = Field(default_factory=list)
+    # Dev-only HMAC secret used to seed the DEFAULT_TENANT in the in-memory store
+    # (never under use_pg_store). Overridable so it is not a committed constant
+    # baked into the image; only ever used in development.
+    dev_hmac_secret: str = "dev-secret-change-me"
 
     @property
     def use_pg_store(self) -> bool:
@@ -166,5 +161,34 @@ class Settings(BaseAgentSettings):
         and no AsyncIOScheduler is ever created during the TestClient lifespan."""
         return self.use_pg_store and self.scheduler_enabled
 
+    def validate_runtime_secrets(self) -> Settings:
+        """Fail loudly when a prod-like env has weak/empty signing secrets.
 
-settings = Settings()
+        SEC-03: ops_jwt_secret / jwt_secret default to "" which silently weakens
+        (or disables) auth. In a prod-like env (use_pg_store) both must be
+        present and >=32 bytes; otherwise refuse to boot rather than ship a
+        bypass. Invoked when the process-wide `settings` singleton is built
+        (below) so a misconfigured prod deploy crashes at import/boot; isolated
+        unit constructions of Settings (e.g. property tests) are unaffected.
+        """
+        if not self.use_pg_store:
+            return self
+        min_len = 32
+        weak = [
+            name
+            for name, value in (
+                ("ops_jwt_secret", self.ops_jwt_secret),
+                ("jwt_secret", self.jwt_secret),
+            )
+            if len(value.encode("utf-8")) < min_len
+        ]
+        if weak:
+            raise ValueError(
+                "Weak/empty signing secret(s) in a production env "
+                f"(app_env={self.app_env!r}): {', '.join(weak)} must be "
+                f">= {min_len} bytes. Set them via the host environment."
+            )
+        return self
+
+
+settings = Settings().validate_runtime_secrets()
