@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 from ..schemas import Message, Role, SupportReport, Tenant, Ticket, TicketStatus
+from .base import KbChunkRow, StoredMessage, msg_field
 
 
 def _now() -> datetime:
@@ -180,7 +181,7 @@ class InMemoryStore:
         opened_by: str = "external",
         created_at: datetime | None = None,
         updated_at: datetime | None = None,
-        messages: list[dict] | None = None,
+        messages: list[StoredMessage | dict] | None = None,
         draft: str | None = None,
         classified: bool = False,
         first_user_message: str | None = None,
@@ -237,11 +238,11 @@ class InMemoryStore:
                 Message(
                     id=_id(),
                     ticket_id=ticket.id,
-                    author_role=m.get("author_role", Role.user),
-                    author_sub=m.get("author_sub", "external"),
-                    body=m["body"],
-                    is_ai=m.get("is_ai", False),
-                    created_at=m.get("created_at") or now,
+                    author_role=msg_field(m, "author_role", Role.user),
+                    author_sub=msg_field(m, "author_sub", "external"),
+                    body=msg_field(m, "body"),
+                    is_ai=msg_field(m, "is_ai", False),
+                    created_at=msg_field(m, "created_at") or now,
                 )
                 for m in messages
             ]
@@ -338,7 +339,7 @@ class InMemoryStore:
         self,
         tenant: str,
         kb_namespace: str,
-        rows: list[tuple[str, str, str, list[float]]],
+        rows: list[KbChunkRow | tuple[str, str, str, list[float]]],
     ) -> int:
         """Idempotent upsert keyed by (tenant, ns, doc_id, chunk_id)."""
         for doc_id, chunk_id, text, embedding in rows:

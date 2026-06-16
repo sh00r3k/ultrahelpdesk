@@ -11,16 +11,20 @@ Parameterised SQL only. Read-only: this connector never writes to the product DB
 
 from __future__ import annotations
 
-import logging
+from typing import Any
 
 import psycopg
+from agentkit import get_logger
 from psycopg.rows import dict_row
 
 from .ingest import normalize_status
 from .schemas import Role
 from .store import Store
 
-log = logging.getLogger("ultrahelpdesk.pgsource")
+log = get_logger("ultrahelpdesk.pgsource")
+
+# Row shape under ``row_factory=dict_row``: a mapping keyed by column name.
+DictRow = dict[str, Any]
 
 
 class PgSource:
@@ -29,8 +33,9 @@ class PgSource:
     def __init__(self, dsn: str) -> None:
         self._dsn = dsn
 
-    def _conn(self) -> psycopg.Connection:
-        # autocommit + read-only intent; we only SELECT.
+    def _conn(self) -> psycopg.Connection[DictRow]:
+        # autocommit + read-only intent; we only SELECT. dict_row so each fetched
+        # row is a column-keyed mapping (typed via the Connection[DictRow] param).
         return psycopg.connect(self._dsn, row_factory=dict_row, autocommit=True)
 
     # --- acme ---------------------------------------------------------
@@ -87,7 +92,7 @@ class PgSource:
                     ],
                 )
                 n += 1
-        log.info("backfill acme: %d tickets", n)
+        log.info("backfill.acme", tickets=n, tenant=tenant)
         return n
 
     # --- demo ---------------------------------------------------------
@@ -142,5 +147,5 @@ class PgSource:
                     ],
                 )
                 n += 1
-        log.info("backfill demo: %d tickets", n)
+        log.info("backfill.demo", tickets=n, tenant=tenant)
         return n

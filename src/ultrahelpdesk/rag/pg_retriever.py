@@ -19,14 +19,15 @@ the embedding is passed as a ``pgvector`` parameter, never string-interpolated.
 
 from __future__ import annotations
 
-import logging
 from dataclasses import dataclass
 from typing import Awaitable, Callable
+
+from agentkit import get_logger
 
 from ..config import settings
 from .retriever import RetrievedChunk
 
-log = logging.getLogger("ultrahelpdesk.rag.pg")
+log = get_logger("ultrahelpdesk.rag.pg")
 
 Embedder = Callable[[list[str]], Awaitable[list[list[float]]]]
 

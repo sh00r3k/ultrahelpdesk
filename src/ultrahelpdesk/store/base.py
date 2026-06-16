@@ -9,12 +9,57 @@ contract of the interface, not an after-thought in the API layer.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Protocol
+from typing import Any, NamedTuple, Protocol
 
 from ..schemas import Message, Role, SupportReport, Tenant, Ticket, TicketStatus
 
 
+class StoredMessage(NamedTuple):
+    """A message row crossing the Store boundary on upsert_external_ticket.
+
+    A small value object replacing the previous untyped ``dict`` so the seam is
+    type-checked. Stays duck-compatible with the legacy ``dict`` shape: callers
+    may still pass a plain ``{"body": ..., "author_role": ..., ...}`` mapping and
+    both store impls read it via ``_msg_field`` (mapping or attribute access)."""
+
+    body: str
+    author_role: Role | str = Role.user
+    author_sub: str = "external"
+    is_ai: bool = False
+    created_at: datetime | None = None
+
+
+class KbChunkRow(NamedTuple):
+    """An embedded KB chunk crossing the Store boundary on upsert_kb_chunks.
+
+    Replaces the positional 4-tuple ``(doc_id, chunk_id, text, embedding)``; being
+    a NamedTuple it remains tuple-compatible, so existing callers that build plain
+    tuples keep working unchanged while the field names document the contract."""
+
+    doc_id: str
+    chunk_id: str
+    text: str
+    embedding: list[float]
+
+
+def msg_field(m: StoredMessage | dict, name: str, default: Any = None) -> Any:
+    """Read a field from a StoredMessage VO or a legacy message dict.
+
+    The boundary accepts both shapes (see upsert_external_ticket); this helper
+    is the single place that normalises mapping-vs-attribute access so neither
+    store impl branches on the row type."""
+    if isinstance(m, dict):
+        return m.get(name, default)
+    return getattr(m, name, default)
+
+
 class Store(Protocol):
+    def add_tenant(self, tenant: Tenant) -> Tenant:
+        """Seed/register a tenant. Used by the composition root and tests to
+        provision tenants before any tenant-scoped call. Synchronous: it only
+        writes the tenant row (PgStore runs it eagerly on its pool)."""
+        ...
+
     async def get_tenant(self, tenant_id: str) -> Tenant | None: ...
 
     async def list_tenants(self) -> list[Tenant]:
@@ -81,15 +126,16 @@ class Store(Protocol):
         opened_by: str = "external",
         created_at: datetime | None = None,
         updated_at: datetime | None = None,
-        messages: list[dict] | None = None,
+        messages: list[StoredMessage | dict] | None = None,
         draft: str | None = None,
         classified: bool = False,
         first_user_message: str | None = None,
     ) -> Ticket:
         """Idempotent upsert of a product-pushed ticket, keyed by
         (tenant, source, external_id). Replaces the ticket's message thread with
-        `messages` (each: author_role/author_sub/body/is_ai/created_at). Returns
-        the stored Ticket. NEVER posts an answer back to the product user."""
+        `messages` (each a StoredMessage VO, or a legacy
+        author_role/author_sub/body/is_ai/created_at dict). Returns the stored
+        Ticket. NEVER posts an answer back to the product user."""
         ...
 
     async def list_tickets_for_analysis(
@@ -131,11 +177,12 @@ class Store(Protocol):
         self,
         tenant: str,
         kb_namespace: str,
-        rows: list[tuple[str, str, str, list[float]]],
+        rows: list[KbChunkRow | tuple[str, str, str, list[float]]],
     ) -> int:
         """Idempotent upsert of embedded KB chunks, keyed by
-        (tenant, kb_namespace, doc_id, chunk_id). rows = [(doc_id, chunk_id, text,
-        embedding)]. Returns the number upserted."""
+        (tenant, kb_namespace, doc_id, chunk_id). Each row is a KbChunkRow VO (or
+        the legacy positional (doc_id, chunk_id, text, embedding) tuple). Returns
+        the number upserted."""
         ...
 
     async def kb_stats(self, tenant: str | None = None) -> dict[str, int]:
