@@ -1,6 +1,7 @@
 # helpdesk — production image.
-# Standalone agent (does NOT depend on the workspace `agentkit` package), so the
-# build context is this directory:  docker build -t helpdesk agents/helpdesk
+# Built ON the fleet toolkit `agentkit`, vendored at vendor/agentkit (installed
+# first below so pip resolves the dependency locally, not from PyPI). Build
+# context is the repo root:  docker build -t helpdesk .
 #
 # Request/response HTTP agent; serve behind your own reverse proxy/TLS.
 #
@@ -28,6 +29,11 @@ WORKDIR /app
 
 RUN apt-get update && apt-get install -y --no-install-recommends curl \
     && rm -rf /var/lib/apt/lists/*
+
+# Vendored fleet toolkit. Install it FIRST so the `agentkit` dependency in
+# pyproject resolves to this local package instead of being fetched from PyPI.
+COPY vendor/agentkit /tmp/agentkit
+RUN pip install /tmp/agentkit
 
 COPY pyproject.toml README.md ./
 COPY src ./src

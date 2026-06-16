@@ -6,6 +6,9 @@ readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "Apache-2.0" }
 dependencies = [
+    # The fleet toolkit (vendored at vendor/agentkit). The helpdesk is built ON
+    # agentkit: config (BaseAgentSettings), logging, ops-auth, LLM client, metrics.
+    "agentkit",
     "anthropic>=0.49",
     "openai>=1.40",
     "langgraph>=0.2",
@@ -28,6 +31,10 @@ dependencies = [
 
 [project.scripts]
 helpdesk = "ultrahelpdesk.cli:main"
+
+[tool.uv.sources]
+# agentkit is vendored in-repo (no PyPI release); install from the local path.
+agentkit = { path = "vendor/agentkit" }
 
 [build-system]
 requires = ["hatchling"]
@@ -59,6 +66,7 @@ select = ["F", "I"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+testpaths = ["tests"]
 
 [tool.mypy]
 python_version = "3.12"

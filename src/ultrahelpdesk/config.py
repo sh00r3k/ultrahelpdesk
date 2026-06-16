@@ -10,7 +10,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import StrEnum
 
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import AliasChoices, Field, computed_field
+
+from agentkit import BaseAgentSettings
 
 
 class AIMode(StrEnum):
@@ -55,8 +57,28 @@ NODE_TIERS: dict[str, ModelTier] = {
 }
 
 
-class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_prefix="", env_file=".env", extra="ignore")
+class Settings(BaseAgentSettings):
+    # Built ON agentkit's BaseAgentSettings — the helpdesk is a fleet agent that
+    # consumes the platform toolkit. The shared infra/identity fields come from the
+    # base; the helpdesk-specific fields below extend it. agentkit helpers
+    # (LLMClient, verify_token, get_logger) read agentkit's field NAMES, so a few
+    # are aliased to the helpdesk's existing prod env vars so deployed config keeps
+    # working unchanged.
+    agent_name: str = "helpdesk"
+    # agentkit.LLMClient embeds via embed_base_url/embed_model — also accept the
+    # helpdesk's EMBEDDINGS_* env names.
+    embed_base_url: str = Field(
+        "http://host.docker.internal:11434/v1",
+        validation_alias=AliasChoices("embed_base_url", "embeddings_base_url"),
+    )
+    embed_model: str = Field(
+        "nomic-embed-text",
+        validation_alias=AliasChoices("embed_model", "embeddings_model"),
+    )
+    # agentkit.verify_token (ops/fleet JWT) reads jwt_secret — alias to OPS_JWT_SECRET.
+    jwt_secret: str = Field(
+        "", validation_alias=AliasChoices("jwt_secret", "ops_jwt_secret")
+    )
 
     # Chat LLM via the Acme gateway (OpenAI-compatible LiteLLM). No Anthropic key
     # needed; anthropic_api_key is kept only as a legacy fallback credential.
@@ -81,7 +103,17 @@ class Settings(BaseSettings):
     langfuse_host: str = "http://langfuse:3000"
     langfuse_public_key: str = ""
     langfuse_secret_key: str = ""
-    database_url: str = "postgresql://ultrahelpdesk:ultrahelpdesk@localhost:5432/ultrahelpdesk"
+    # The helpdesk uses its OWN explicit DSN (its sync psycopg store), overriding
+    # agentkit's composed postgres_* DSN. Read from DATABASE_URL (prod) / db_dsn.
+    db_dsn: str = Field(
+        "postgresql://ultrahelpdesk:ultrahelpdesk@localhost:5432/ultrahelpdesk",
+        validation_alias=AliasChoices("database_url", "db_dsn"),
+    )
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def database_url(self) -> str:
+        return self.db_dsn
     ultrahelpdesk_max_cost_per_ticket: float = 0.05
     otel_exporter_otlp_endpoint: str = ""
     # When true, the FastAPI app's lifespan swaps the dev InMemoryStore for a

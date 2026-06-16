@@ -56,7 +56,9 @@ def test_lifespan_prod_swaps_to_pg_store_and_inits_schema() -> None:
     try:
         with (
             patch.object(api.settings, "app_env", "production"),
-            patch.object(api.settings, "database_url", "postgres://x@h/helpdesk"),
+            # database_url is now a computed property over db_dsn (agentkit base);
+            # patch the underlying field so the computed DSN follows.
+            patch.object(api.settings, "db_dsn", "postgres://x@h/helpdesk"),
             # Isolate the STORE swap from the background scheduler: disable it so
             # this test doesn't spin a real AsyncIOScheduler (scheduler wiring has
             # its own dedicated suite, test_scheduler.py).
