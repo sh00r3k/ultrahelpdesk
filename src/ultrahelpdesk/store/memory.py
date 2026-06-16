@@ -87,7 +87,9 @@ class InMemoryStore:
     async def get_ticket(self, tenant: str, ticket_id: str) -> Ticket | None:
         return self._owned(tenant, ticket_id)
 
-    async def list_tickets(self, tenant: str, *, status: TicketStatus | None = None) -> list[Ticket]:
+    async def list_tickets(
+        self, tenant: str, *, status: TicketStatus | None = None
+    ) -> list[Ticket]:
         out = [t for t in self._tickets.values() if t.tenant_id == tenant]
         if status is not None:
             out = [t for t in out if t.status == status]

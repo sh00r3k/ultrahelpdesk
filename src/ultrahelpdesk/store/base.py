@@ -77,7 +77,9 @@ class Store(Protocol):
         """None when the ticket is missing or owned by another tenant."""
         ...
 
-    async def list_tickets(self, tenant: str, *, status: TicketStatus | None = None) -> list[Ticket]:
+    async def list_tickets(
+        self, tenant: str, *, status: TicketStatus | None = None
+    ) -> list[Ticket]:
         """Manager view: every ticket of the tenant, optionally by status."""
         ...
 
@@ -168,7 +170,9 @@ class Store(Protocol):
 
     async def save_report(self, report: SupportReport) -> SupportReport: ...
 
-    async def get_latest_report(self, tenant: str, scope: str = "tenant") -> SupportReport | None: ...
+    async def get_latest_report(
+        self, tenant: str, scope: str = "tenant"
+    ) -> SupportReport | None: ...
 
     async def list_reports(self, tenant: str, *, limit: int = 20) -> list[SupportReport]: ...
 

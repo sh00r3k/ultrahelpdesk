@@ -218,7 +218,10 @@ class PgStore:
 
         Centralises the ``row_factory = dict_row`` set + the cast that lets mypy
         see fetched rows as ``DictRow`` mappings rather than positional tuples."""
-        async with self._dict_conn() as conn:
+        async with self.pool.connection() as conn:
+            # psycopg's row_factory setter is typed as AsyncRowFactory[tuple]; the
+            # dict_row maker is a well-known false positive against that signature.
+            conn.row_factory = dict_row  # type: ignore[assignment]
             yield cast("AsyncConnection[DictRow]", conn)
 
     # --- tenant scoping (RLS) ----------------------------------------------
@@ -403,9 +406,7 @@ class PgStore:
             return [self._message(r) for r in rows]
 
     # --- status ------------------------------------------------------------
-    async def set_status(
-        self, tenant: str, ticket_id: str, status: TicketStatus
-    ) -> Ticket | None:
+    async def set_status(self, tenant: str, ticket_id: str, status: TicketStatus) -> Ticket | None:
         now = _now()
         async with self._dict_conn() as conn:
             await self._set_tenant(conn, tenant)
