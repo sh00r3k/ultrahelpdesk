@@ -32,15 +32,30 @@ _lock = threading.Lock()
 _requests: deque[tuple[float, bool]] = deque()
 _last_analyze_at: datetime | None = None
 _last_insights_at: datetime | None = None
+_over_budget_total: int = 0
 
 
 def reset() -> None:
     """Clear all counters (test isolation)."""
-    global _last_analyze_at, _last_insights_at
+    global _last_analyze_at, _last_insights_at, _over_budget_total
     with _lock:
         _requests.clear()
         _last_analyze_at = None
         _last_insights_at = None
+        _over_budget_total = 0
+
+
+def mark_over_budget() -> None:
+    """Increment the count of tickets that exceeded the per-ticket cost budget."""
+    global _over_budget_total
+    with _lock:
+        _over_budget_total += 1
+
+
+def over_budget_total() -> int:
+    """How many tickets have exceeded the per-ticket cost budget (since reset)."""
+    with _lock:
+        return _over_budget_total
 
 
 def _prune(now: float) -> None:
@@ -100,9 +115,11 @@ def snapshot() -> dict:
     with _lock:
         analyze = _last_analyze_at.isoformat() if _last_analyze_at else None
         insights = _last_insights_at.isoformat() if _last_insights_at else None
+        over_budget = _over_budget_total
     return {
         "uptime_s": uptime_s(),
         "error_rate_5m": error_rate_5m(),
         "last_analyze_at": analyze,
         "last_insights_at": insights,
+        "over_budget_total": over_budget,
     }

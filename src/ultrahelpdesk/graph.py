@@ -11,9 +11,10 @@ from __future__ import annotations
 
 from typing import Annotated, TypedDict
 
+from agentkit import get_logger
 from langgraph.graph import END, START, StateGraph
 
-from . import guardrails
+from . import guardrails, metrics
 from .config import NODE_TIERS, settings
 from .llm import parse_structured
 from .rag import Retriever
@@ -24,6 +25,8 @@ from .schemas import (
     Resolution,
     TicketResult,
 )
+
+log = get_logger("ultrahelpdesk.graph")
 
 
 def _accumulate(left: list, right: list) -> list:
@@ -196,9 +199,18 @@ def build_graph(retriever: Retriever):
 def to_result(state: TicketState) -> TicketResult:
     costs = state.get("costs", [])
     total = round(sum(c.cost_usd for c in costs), 6)
-    if total > settings.ultrahelpdesk_max_cost_per_ticket:
-        # Over budget is a real signal, not a silent overspend — surface it.
-        pass
+    budget = settings.ultrahelpdesk_max_cost_per_ticket
+    over_budget = total > budget
+    if over_budget:
+        # Over budget is a real signal, not a silent overspend — surface it via
+        # a metrics counter and a structured warning the monitor can alert on.
+        metrics.mark_over_budget()
+        log.warning(
+            "ticket.over_budget",
+            ticket_id=state["ticket_id"],
+            budget_usd=budget,
+            total_usd=total,
+        )
     return TicketResult(
         ticket_id=state["ticket_id"],
         classification=state.get("classification"),
@@ -206,4 +218,5 @@ def to_result(state: TicketState) -> TicketResult:
         escalated=state.get("escalated", False),
         escalation_summary=state.get("escalation_summary"),
         total_cost_usd=total,
+        over_budget=over_budget,
     )
