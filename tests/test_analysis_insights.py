@@ -4,6 +4,7 @@ fake LLM). Asserts draft_only never sends to a user and reports persist."""
 from __future__ import annotations
 
 import pytest
+
 from ultrahelpdesk.analysis import analyze_tenant
 from ultrahelpdesk.config import AIMode
 from ultrahelpdesk.insights import generate_insights

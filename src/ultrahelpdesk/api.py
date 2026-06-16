@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import AsyncIterator, Awaitable, Callable
 
 import jwt
+from agentkit import get_logger
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
@@ -39,7 +40,7 @@ from .events import (
 )
 from .graph import build_graph, to_result
 from .ingest import SignatureError, ingest_webhook, verify_signature
-from .orchestrator import assert_transition, handle_user_message
+from .orchestrator import assert_transition
 from .schemas import (
     Message,
     Principal,
@@ -282,6 +283,89 @@ def _publish_new_messages_since(
             _publish_message(tenant, ticket_id, m)
 
 
+_log = get_logger("ultrahelpdesk.api")
+
+
+def _spawn_bg(coro) -> None:  # noqa: ANN001 - a coroutine
+    """Fire-and-forget a coroutine on the running loop so a user's POST returns
+    instantly (the AI work runs out of band, streaming its result over SSE).
+    Logs failures — an unawaited task would otherwise swallow exceptions."""
+    task = asyncio.create_task(coro)
+
+    def _done(t: "asyncio.Task") -> None:
+        exc = t.exception()
+        if exc is not None:
+            _log.error("ai_policy.bg_failed", error=str(exc), exc_info=exc)
+
+    task.add_done_callback(_done)
+
+
+async def _run_ai_policy(
+    tenant: str,
+    ticket_id: str,
+    body: str,
+    *,
+    ai_mode: AIMode,
+    invoke: Callable[[str], Awaitable[TicketResult]],
+    store: Store,
+) -> None:
+    """Run the AI policy for one user message OUT OF BAND. ALWAYS persists triage +
+    the draft for the operator; posts an AI reply to the USER only when decide()
+    says so (confidence-gated). The reply (if any) reaches the widget over SSE, so
+    the user's POST never blocks on the LLM round-trip."""
+    from .events import draft_ready_event
+    from .orchestrator import decide, triage_fields
+
+    result = await invoke(body)
+    decision = decide(ai_mode, result)
+    ticket = await store.get_ticket(tenant, ticket_id)
+    if ticket is None:
+        return
+    triage = triage_fields(result)
+    if triage is not None:
+        intent, urgency, category = triage
+        updated = await store.set_intent_and_draft(
+            tenant,
+            ticket_id,
+            intent=intent,
+            urgency=urgency,
+            category=category,
+            draft=decision.ai_answer or "",
+        )
+        if updated is not None:
+            ticket = updated
+        hub.publish_threadsafe(
+            staff_channel(tenant),
+            draft_ready_event(
+                tenant,
+                ticket_id,
+                draft=decision.ai_answer or "",
+                intent=ticket.intent,
+                urgency=ticket.urgency,
+                category=ticket.external_category,
+            ),
+        )
+    if decision.post_ai_message and decision.ai_answer is not None:
+        ai_msg = await store.add_message(
+            tenant,
+            ticket_id,
+            author_role=Role.manager,
+            author_sub="ai",
+            body=decision.ai_answer,
+            is_ai=True,
+        )
+        if ai_msg is not None:
+            _publish_message(tenant, ticket_id, ai_msg)
+    if decision.new_status != ticket.status:
+        try:
+            assert_transition(ticket.status, decision.new_status)
+        except ValueError:
+            return  # status moved under us between fetch and apply; skip
+        updated = await store.set_status(tenant, ticket_id, decision.new_status)
+        if updated is not None:
+            _publish_status(tenant, ticket_id, updated.status)
+
+
 # --- request/response bodies ---------------------------------------------
 
 
@@ -352,65 +436,22 @@ async def open_ticket(
         ticket_new_event(principal.tenant, ticket.model_dump(mode="json")),
     )
     _publish_message(principal.tenant, ticket.id, opening_msg)
+    # Run the AI policy OUT OF BAND so this POST returns immediately — the user's
+    # widget shows their message at once, and any AI reply (only when confident,
+    # per decide()) streams in over SSE a moment later. The draft + triage for the
+    # operator are persisted by the background task too.
     if tenant.ai_mode is not AIMode.off:
-        # Reuse the orchestrator on the just-opened ticket via a body that adds no
-        # second user message: decide() drives the AI turn. We inline the policy
-        # here rather than call handle_user_message to avoid re-posting req.body.
-        from .orchestrator import decide, triage_fields  # local import: avoid cycle
-
-        result = await invoke(req.body)
-        decision = decide(tenant.ai_mode, result)
-        # Inline triage persistence (Plan §2): stamp intent/urgency/category + the
-        # draft onto the ticket row at open time so the staff console shows the
-        # badges immediately. draft_only — this only persists; it never sends.
-        triage = triage_fields(result)
-        if triage is not None:
-            intent, urgency, category = triage
-            updated_triage = await s.set_intent_and_draft(
+        _spawn_bg(
+            _run_ai_policy(
                 principal.tenant,
                 ticket.id,
-                intent=intent,
-                urgency=urgency,
-                category=category,
-                draft=decision.ai_answer or "",
+                req.body,
+                ai_mode=tenant.ai_mode,
+                invoke=invoke,
+                store=s,
             )
-            if updated_triage is not None:
-                ticket = updated_triage
-            # Realtime: surface the freshly-attached triage + draft on the operator
-            # feed so the console badges update at open time (draft_only: notify only).
-            from .events import draft_ready_event
-
-            hub.publish_threadsafe(
-                staff_channel(principal.tenant),
-                draft_ready_event(
-                    principal.tenant,
-                    ticket.id,
-                    draft=decision.ai_answer or "",
-                    intent=ticket.intent,
-                    urgency=ticket.urgency,
-                    category=ticket.external_category,
-                ),
-            )
-        if decision.post_ai_message and decision.ai_answer is not None:
-            ai_msg = await s.add_message(
-                principal.tenant,
-                ticket.id,
-                author_role=Role.manager,
-                author_sub="ai",
-                body=decision.ai_answer,
-                is_ai=True,
-            )
-            if ai_msg is not None:
-                _publish_message(principal.tenant, ticket.id, ai_msg)
-        if decision.new_status != ticket.status:
-            assert_transition(ticket.status, decision.new_status)
-            updated = await s.set_status(principal.tenant, ticket.id, decision.new_status)
-            if updated is not None:
-                ticket = updated
-                _publish_status(principal.tenant, ticket.id, ticket.status)
-    return TicketView(
-        ticket=ticket, messages=await s.list_messages(principal.tenant, ticket.id)
-    )
+        )
+    return TicketView(ticket=ticket, messages=[opening_msg])
 
 
 @app.get("/tickets/mine", response_model=list[Ticket])
@@ -443,40 +484,39 @@ async def post_message(
         raise HTTPException(status_code=409, detail="ticket is closed")
     tenant = await s.get_tenant(principal.tenant)
     assert tenant is not None
-    before = await s.list_messages(principal.tenant, ticket_id)
-    prev_status = ticket.status
-    updated = await handle_user_message(
+    # Persist + publish the user's message synchronously so the POST returns at
+    # once; the AI policy runs OUT OF BAND (reply, if confident, streams over SSE).
+    user_msg = await s.add_message(
         principal.tenant,
         ticket_id,
-        req.body,
-        store=s,
-        ai_mode=tenant.ai_mode,
-        invoke=invoke,
+        author_role=Role.user,
+        author_sub=ticket.opened_by,
+        body=req.body,
+        is_ai=False,
     )
-    after = await s.list_messages(principal.tenant, ticket_id)
-    # Realtime: stream the messages the orchestrator appended (user turn + any
-    # AI draft) and the status transition, if it changed.
-    _publish_new_messages_since(principal.tenant, ticket_id, before, after)
-    if updated.status != prev_status:
-        _publish_status(principal.tenant, ticket_id, updated.status)
-    # Realtime: if the orchestrator persisted inline triage (intent set on the row),
-    # push a draft_ready so the operator console updates the intent/urgency badges
-    # immediately. draft_only — notify only; the draft is never sent to the user.
-    if updated.intent is not None:
-        from .events import draft_ready_event
-
-        hub.publish_threadsafe(
-            staff_channel(principal.tenant),
-            draft_ready_event(
+    if user_msg is not None:
+        _publish_message(principal.tenant, ticket_id, user_msg)
+    # A reply to a `resolved` ticket reopens it first, so the background policy's
+    # absolute status target stays a legal transition from `open`.
+    if ticket.status is TicketStatus.resolved:
+        reopened = await s.set_status(principal.tenant, ticket_id, TicketStatus.open)
+        if reopened is not None:
+            ticket = reopened
+            _publish_status(principal.tenant, ticket_id, ticket.status)
+    if tenant.ai_mode is not AIMode.off:
+        _spawn_bg(
+            _run_ai_policy(
                 principal.tenant,
                 ticket_id,
-                draft=updated.draft or "",
-                intent=updated.intent,
-                urgency=updated.urgency,
-                category=updated.external_category,
-            ),
+                req.body,
+                ai_mode=tenant.ai_mode,
+                invoke=invoke,
+                store=s,
+            )
         )
-    return TicketView(ticket=updated, messages=after)
+    return TicketView(
+        ticket=ticket, messages=await s.list_messages(principal.tenant, ticket_id)
+    )
 
 
 # --- realtime SSE streams -------------------------------------------------

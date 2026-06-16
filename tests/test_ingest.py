@@ -9,6 +9,7 @@ import json
 
 import pytest
 from fastapi.testclient import TestClient
+
 from ultrahelpdesk import api
 from ultrahelpdesk.config import AIMode
 from ultrahelpdesk.ingest import ingest_webhook, normalize_status

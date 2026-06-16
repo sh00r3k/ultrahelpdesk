@@ -21,6 +21,7 @@ import time
 import jwt
 import pytest
 from fastapi.testclient import TestClient
+
 from ultrahelpdesk import api
 from ultrahelpdesk.config import AIMode
 from ultrahelpdesk.schemas import (
@@ -64,7 +65,9 @@ def _fake_invoke():
                 language="en",
                 needs_human=False,
             ),
-            resolution=Resolution(answer="Draft: check your invoice settings.", confident=True),
+            resolution=Resolution(
+                answer="Draft: check your invoice settings.", confident=True, confidence=0.9
+            ),
         )
 
     return _invoke
@@ -124,21 +127,28 @@ def test_open_ticket_staff_view_shows_badges_immediately(client, store):
     assert view["draft"] == "Draft: check your invoice settings."
 
 
-def test_open_ticket_draft_not_sent_as_user_turn(client, store):
-    """draft_only invariant: the draft is an is_ai/author=ai message for review, and
-    NO message is authored as the user by the AI. The user's own turn is the only
-    non-ai message."""
-    tok = _mint("u1", "user")
-    data = client.post(
-        "/tickets", headers=_auth(tok), json={"subject": "S", "body": "charge issue"}
-    ).json()
-    msgs = data["messages"]
-    ai = [m for m in msgs if m["is_ai"]]
-    user = [m for m in msgs if not m["is_ai"]]
-    assert len(ai) == 1 and ai[0]["author_sub"] == "ai"
-    assert [m["author_sub"] for m in user] == ["u1"]  # only the real user turn
+async def test_open_ticket_draft_not_sent_as_user_turn(store):
+    """draft_only invariant: the AI draft is an is_ai/author=ai message (posted out
+    of band by the AI policy), and NO message is authored as the user by the AI.
+    The user's own turn is the only non-ai message."""
+    ticket, _ = await store.create_ticket(
+        TENANT, subject="S", opened_by="u1", body="charge issue"
+    )
+    await api._run_ai_policy(
+        TENANT,
+        ticket.id,
+        "charge issue",
+        ai_mode=AIMode.draft_only,
+        invoke=_fake_invoke(),
+        store=store,
+    )
+    msgs = await store.list_messages(TENANT, ticket.id)
+    ai = [m for m in msgs if m.is_ai]
+    user = [m for m in msgs if not m.is_ai]
+    assert len(ai) == 1 and ai[0].author_sub == "ai"
+    assert [m.author_sub for m in user] == ["u1"]  # only the real user turn
     # no AI message is masqueraded as the user
-    assert not any(m["is_ai"] and m["author_sub"] == "u1" for m in msgs)
+    assert not any(m.is_ai and m.author_sub == "u1" for m in msgs)
 
 
 # --- inline intent on post_message ----------------------------------------

@@ -88,7 +88,13 @@ async def resolve_node(state: TicketState) -> TicketState:
             "that asks the user to clarify their question or describe what they are "
             "trying to do. Stay focused on solving their problem; do NOT tell the user "
             "that information is missing and do NOT list which topics you do have. "
-            "Put any source ids ONLY in the citations field, never in the answer text."
+            "Put any source ids ONLY in the citations field, never in the answer text. "
+            "Also set `confidence` (0.0–1.0): how sure you are the answer FULLY resolves the "
+            "question from the reference info. Be conservative — use ≥0.8 ONLY when the "
+            "reference clearly and completely covers it; otherwise keep it low. The product "
+            "auto-replies to the user only at ≥0.8, else a human takes over, so never inflate. "
+            "Format the answer in light Markdown when it helps readability (short **bold** "
+            "labels, `-` bullet lists, `code` for ids/commands) — keep it concise."
         ),
         user=f"Context:\n{context}\n\nTicket:\n{state['text']}",
         output_format=Resolution,

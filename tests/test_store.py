@@ -11,6 +11,7 @@ import os
 
 import psycopg
 import pytest
+
 from ultrahelpdesk.config import AIMode
 from ultrahelpdesk.schemas import Role, Tenant, TicketStatus
 from ultrahelpdesk.store import InMemoryStore, PgStore

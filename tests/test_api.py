@@ -13,6 +13,7 @@ import time
 import jwt
 import pytest
 from fastapi.testclient import TestClient
+
 from ultrahelpdesk import api
 from ultrahelpdesk.config import AIMode
 from ultrahelpdesk.schemas import (
@@ -60,7 +61,9 @@ def _fake_invoke(
                 language="en",
                 needs_human=needs_human,
             ),
-            resolution=Resolution(answer=answer, confident=confident),
+            resolution=Resolution(
+                answer=answer, confident=confident, confidence=0.9 if confident else 0.1
+            ),
             escalated=escalated,
         )
 
@@ -140,33 +143,56 @@ def test_open_ticket_off_mode(client, fresh_store) -> None:
     assert data["messages"][0]["is_ai"] is False
 
 
-def test_open_ticket_draft_only(client, fresh_store) -> None:
-    _set_mode(fresh_store, AIMode.draft_only)
-    api.app.dependency_overrides[api.get_invoke] = _fake_invoke
-    tok = _mint(TENANT, SECRET, sub="u1", role="user")
-    r = client.post("/tickets", headers=_auth(tok), json={"subject": "S", "body": "q"})
-    data = r.json()
-    assert data["ticket"]["status"] == TicketStatus.pending_human
-    ai_msgs = [m for m in data["messages"] if m["is_ai"]]
-    assert len(ai_msgs) == 1 and ai_msgs[0]["author_sub"] == "ai"
-
-
-def test_open_ticket_autoresolve_confident(client, fresh_store) -> None:
+def test_open_ticket_returns_user_turn_immediately(client, fresh_store) -> None:
+    # Non-blocking: the POST returns the user's turn at once; the AI policy runs
+    # OUT OF BAND, so any reply arrives later over SSE and is NOT in this response.
     _set_mode(fresh_store, AIMode.autoresolve)
     api.app.dependency_overrides[api.get_invoke] = _fake_invoke
     tok = _mint(TENANT, SECRET, sub="u1", role="user")
     r = client.post("/tickets", headers=_auth(tok), json={"subject": "S", "body": "q"})
+    assert r.status_code == 201
     data = r.json()
-    assert data["ticket"]["status"] == TicketStatus.resolved
-    assert any(m["is_ai"] for m in data["messages"])
+    assert data["ticket"]["status"] == TicketStatus.open
+    assert [m["is_ai"] for m in data["messages"]] == [False]
 
 
-def test_open_ticket_autoresolve_escalates(client, fresh_store) -> None:
-    _set_mode(fresh_store, AIMode.autoresolve)
-    api.app.dependency_overrides[api.get_invoke] = lambda s=None: _fake_invoke(confident=False)
-    tok = _mint(TENANT, SECRET, sub="u1", role="user")
-    r = client.post("/tickets", headers=_auth(tok), json={"subject": "S", "body": "q"})
-    assert r.json()["ticket"]["status"] == TicketStatus.pending_human
+# The AI policy itself (run out of band by the API) is tested directly +
+# deterministically against the store, by mode.
+async def test_ai_policy_draft_only_posts_draft(fresh_store) -> None:
+    ticket, _ = await fresh_store.create_ticket(TENANT, subject="S", opened_by="u1", body="q")
+    await api._run_ai_policy(
+        TENANT, ticket.id, "q", ai_mode=AIMode.draft_only, invoke=_fake_invoke(), store=fresh_store
+    )
+    msgs = await fresh_store.list_messages(TENANT, ticket.id)
+    ai = [m for m in msgs if m.is_ai]
+    assert len(ai) == 1 and ai[0].author_sub == "ai"
+    assert (await fresh_store.get_ticket(TENANT, ticket.id)).status == TicketStatus.pending_human
+
+
+async def test_ai_policy_autoresolve_confident_answers_and_resolves(fresh_store) -> None:
+    ticket, _ = await fresh_store.create_ticket(TENANT, subject="S", opened_by="u1", body="q")
+    await api._run_ai_policy(
+        TENANT, ticket.id, "q", ai_mode=AIMode.autoresolve, invoke=_fake_invoke(), store=fresh_store
+    )
+    msgs = await fresh_store.list_messages(TENANT, ticket.id)
+    assert any(m.is_ai for m in msgs)
+    assert (await fresh_store.get_ticket(TENANT, ticket.id)).status == TicketStatus.resolved
+
+
+async def test_ai_policy_autoresolve_unconfident_does_not_answer(fresh_store) -> None:
+    # Below the confidence threshold → do NOT auto-answer the user; hand to a human.
+    ticket, _ = await fresh_store.create_ticket(TENANT, subject="S", opened_by="u1", body="q")
+    await api._run_ai_policy(
+        TENANT,
+        ticket.id,
+        "q",
+        ai_mode=AIMode.autoresolve,
+        invoke=_fake_invoke(confident=False),
+        store=fresh_store,
+    )
+    msgs = await fresh_store.list_messages(TENANT, ticket.id)
+    assert not any(m.is_ai for m in msgs)
+    assert (await fresh_store.get_ticket(TENANT, ticket.id)).status == TicketStatus.pending_human
 
 
 def test_my_tickets_only_own(client, fresh_store) -> None:

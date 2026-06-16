@@ -12,6 +12,7 @@ import time
 import jwt
 import pytest
 from fastapi.testclient import TestClient
+
 from ultrahelpdesk import api, metrics
 from ultrahelpdesk.config import AIMode, settings
 from ultrahelpdesk.schemas import Tenant, TicketStatus

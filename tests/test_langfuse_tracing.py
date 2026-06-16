@@ -18,6 +18,7 @@ import sys
 import types
 
 import openai
+
 from ultrahelpdesk import analysis as _analysis
 from ultrahelpdesk import llm as _llm
 from ultrahelpdesk import observability

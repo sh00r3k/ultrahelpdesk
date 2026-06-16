@@ -11,6 +11,7 @@ import time
 import jwt
 import pytest
 from fastapi.testclient import TestClient
+
 from ultrahelpdesk import api
 from ultrahelpdesk.config import AIMode, settings
 from ultrahelpdesk.schemas import (

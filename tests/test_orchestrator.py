@@ -5,6 +5,7 @@ against an InMemoryStore with a fake `invoke` (no LLM, no Postgres)."""
 from __future__ import annotations
 
 import pytest
+
 from ultrahelpdesk.config import AIMode
 from ultrahelpdesk.orchestrator import (
     VALID_TRANSITIONS,
@@ -44,8 +45,14 @@ def _result(
     escalated: bool = False,
     needs_human: bool = False,
     resolution: bool = True,
+    confidence: float | None = None,
 ) -> TicketResult:
-    res = Resolution(answer=answer or "", citations=[], confident=confident) if resolution else None
+    conf = confidence if confidence is not None else (0.9 if confident else 0.1)
+    res = (
+        Resolution(answer=answer or "", citations=[], confident=confident, confidence=conf)
+        if resolution
+        else None
+    )
     return TicketResult(
         ticket_id="t1",
         classification=_classification(needs_human),
@@ -96,8 +103,8 @@ def test_decide_autoresolve_unconfident_escalates() -> None:
     d = decide(AIMode.autoresolve, _result(confident=False))
     assert d.new_status is TicketStatus.pending_human
     assert d.escalated is True
-    # Still surfaces the draft answer (answer present).
-    assert d.post_ai_message is True
+    # Not confident enough → do NOT auto-answer the user (operator takes over).
+    assert d.post_ai_message is False
 
 
 def test_decide_autoresolve_needs_human_escalates() -> None:

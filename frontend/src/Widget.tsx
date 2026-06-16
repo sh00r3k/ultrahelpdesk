@@ -5,6 +5,44 @@ import { useSSE } from "./useSSE";
 import type { MessageEvent_, StatusEvent } from "./api";
 import { Button } from "./components/ui/Button";
 
+// Tiny, safe Markdown → HTML for assistant replies (the LLM answers in light
+// Markdown). HTML is escaped FIRST, then only a whitelist of inline/block forms
+// is re-introduced (bold, inline code, links, `-`/`*` bullet lists, paragraphs),
+// so there is no XSS surface. Heavy enough deps (react-markdown) aren't worth the
+// bundle weight for this.
+function mdToHtml(src: string): string {
+  const esc = (s: string) =>
+    s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const inline = (s: string) =>
+    s
+      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+      .replace(/`([^`]+)`/g, "<code>$1</code>")
+      .replace(
+        /\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g,
+        '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>',
+      );
+  const out: string[] = [];
+  let inList = false;
+  for (const ln of esc(src).split(/\r?\n/)) {
+    const li = ln.match(/^\s*[-*]\s+(.*)$/);
+    if (li) {
+      if (!inList) {
+        out.push("<ul>");
+        inList = true;
+      }
+      out.push("<li>" + inline(li[1]) + "</li>");
+      continue;
+    }
+    if (inList) {
+      out.push("</ul>");
+      inList = false;
+    }
+    if (ln.trim() !== "") out.push("<p>" + inline(ln) + "</p>");
+  }
+  if (inList) out.push("</ul>");
+  return out.join("");
+}
+
 // USER WIDGET — a self-contained support-chat panel. Full-page layout with the
 // same Tailwind theme tokens / spacing used across the app. The data wiring:
 //   * endpoints are the helpdesk REST surface (api.ts);
@@ -115,7 +153,14 @@ export function Widget() {
                         : "self-start border border-accent/30 bg-surface-elevated text-content"
                   }`}
                 >
-                  <div className="whitespace-pre-wrap">{m.body}</div>
+                  {m.is_ai ? (
+                    <div
+                      className="space-y-1 [&_a]:text-accent [&_a]:underline [&_code]:rounded [&_code]:bg-surface/60 [&_code]:px-1 [&_li]:ml-4 [&_li]:list-disc [&_ul]:my-1"
+                      dangerouslySetInnerHTML={{ __html: mdToHtml(m.body) }}
+                    />
+                  ) : (
+                    <div className="whitespace-pre-wrap">{m.body}</div>
+                  )}
                   <div className="mt-1 text-[11px] text-content/50">
                     {who} · {new Date(m.created_at).toLocaleString("ru-RU")}
                   </div>

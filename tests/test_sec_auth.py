@@ -15,6 +15,7 @@ import time
 
 import jwt
 import pytest
+
 from ultrahelpdesk.auth import AuthError, TenantSecrets, verify_host_token
 
 SECRET_A = "tenant-acme-secret-0123456789-abcdef-padding"

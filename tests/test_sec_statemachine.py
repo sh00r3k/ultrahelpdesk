@@ -8,6 +8,7 @@ EXACTLY, and try to drive handle_user_message into an illegal state.
 from __future__ import annotations
 
 import pytest
+
 from ultrahelpdesk.config import AIMode
 from ultrahelpdesk.orchestrator import (
     VALID_TRANSITIONS,
@@ -47,12 +48,14 @@ def _result(
     escalated: bool = False,
     resolution: bool = True,
     classification: bool = True,
+    confidence: float | None = None,
 ) -> TicketResult:
+    conf = confidence if confidence is not None else (0.9 if confident else 0.1)
     res = None
     if resolution:
-        res = Resolution(answer=answer if answer is not None else "", confident=confident)
-        if answer is None:
-            res = Resolution(answer="", confident=confident)
+        res = Resolution(
+            answer=answer if answer is not None else "", confident=confident, confidence=conf
+        )
     cls = _classification(needs_human) if classification else None
     return TicketResult(
         ticket_id="t1",
@@ -166,9 +169,12 @@ def test_autoresolve_guardrail_block_forces_pending_human_even_if_confident():
     assert d.escalated is True
 
 
-def test_autoresolve_escalated_still_surfaces_draft_if_present():
+def test_autoresolve_escalated_does_not_post_to_user():
+    # An escalated (or low-confidence) ticket is NOT auto-answered to the user; the
+    # draft is still carried (ai_answer) so the operator can use it, but
+    # post_ai_message is False and the ticket waits for a human.
     d = decide(AIMode.autoresolve, _result(answer="partial", confident=True, escalated=True))
-    assert d.post_ai_message is True
+    assert d.post_ai_message is False
     assert d.ai_answer == "partial"
     assert d.new_status is TicketStatus.pending_human
 

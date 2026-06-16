@@ -34,6 +34,12 @@ class Decision:
     escalated: bool
 
 
+# In autoresolve, the AI replies to the user ONLY when its resolution confidence is
+# at least this high; below it the ticket is handed to a human operator (the draft
+# is still saved for the operator). Product rule: "don't answer unless ~80% sure".
+ANSWER_CONFIDENCE_THRESHOLD = 0.8
+
+
 def decide(ai_mode: AIMode, result: TicketResult | None) -> Decision:
     """Map (ai_mode, graph result) → Decision, matching architecture §3 exactly.
 
@@ -67,17 +73,22 @@ def decide(ai_mode: AIMode, result: TicketResult | None) -> Decision:
             escalated=False,
         )
 
-    # autoresolve: answer the user directly unless we must hand off to a human.
+    # autoresolve: answer the user directly ONLY when confident enough
+    # (>= ANSWER_CONFIDENCE_THRESHOLD); otherwise DON'T reply and hand off to a human.
     needs_human = bool(result and result.classification and result.classification.needs_human)
-    confident = bool(result and result.resolution and result.resolution.confident)
+    res = result.resolution if result else None
+    confidence = float(res.confidence) if res else 0.0
+    confident = bool(res and res.confident) and confidence >= ANSWER_CONFIDENCE_THRESHOLD
     no_resolution = result is None or result.resolution is None
     blocked_or_escalated = bool(result and result.escalated)
 
     if blocked_or_escalated or no_resolution or not confident or needs_human:
-        # Escalate: still surface any draft answer we have, but a human takes over.
+        # Not confident enough (or blocked / needs a human) → do NOT auto-answer the
+        # user; an operator takes over. ai_answer is still carried so the caller can
+        # store it as the operator's draft suggestion (never shown to the user here).
         return Decision(
             invoke_graph=True,
-            post_ai_message=answer is not None,
+            post_ai_message=False,
             ai_answer=answer,
             new_status=TicketStatus.pending_human,
             escalated=True,

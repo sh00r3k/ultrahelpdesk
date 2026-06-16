@@ -9,6 +9,7 @@ passes' metric stamps. All offline."""
 from __future__ import annotations
 
 import pytest
+
 from ultrahelpdesk import metrics
 from ultrahelpdesk.config import AIMode, settings
 from ultrahelpdesk.scheduler import DAILY_JOB_ID, register_jobs, run_daily_batch

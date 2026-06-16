@@ -131,6 +131,17 @@ class Resolution(BaseModel):
     answer: str
     citations: list[Citation] = Field(default_factory=list)
     confident: bool = Field(description="False when retrieved context is insufficient to answer")
+    confidence: float = Field(
+        0.0,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "How sure you are (0.0–1.0) that the answer FULLY and correctly resolves the "
+            "question using ONLY the reference info. Be conservative: ≥0.8 only when the "
+            "reference clearly covers it. The product auto-answers the user ONLY at ≥0.8; "
+            "below that a human operator takes over — do not inflate."
+        ),
+    )
 
 
 class CostRecord(BaseModel):

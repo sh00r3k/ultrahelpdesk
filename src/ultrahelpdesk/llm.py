@@ -19,9 +19,8 @@ from __future__ import annotations
 import logging
 from typing import TypeVar
 
-from pydantic import BaseModel
-
 from agentkit import LLMClient
+from pydantic import BaseModel
 
 from .config import ModelTier, settings
 from .schemas import CostRecord

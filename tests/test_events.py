@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 
 import pytest
+
 from ultrahelpdesk.events import (
     EventHub,
     draft_ready_event,

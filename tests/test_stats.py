@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+
 from ultrahelpdesk.config import AIMode
 from ultrahelpdesk.schemas import Tenant, TicketStatus
 from ultrahelpdesk.stats import compute_stats, fleet_stats, tenant_stats

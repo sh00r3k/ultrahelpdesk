@@ -10,9 +10,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import StrEnum
 
-from pydantic import AliasChoices, Field, computed_field
-
 from agentkit import BaseAgentSettings
+from pydantic import AliasChoices, Field, computed_field
 
 
 class AIMode(StrEnum):
