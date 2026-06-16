@@ -33,12 +33,24 @@ _ALGORITHMS = ["HS256"]
 _REQUIRED = ["exp", "iss", "sub", "role"]
 
 
-def verify_host_token(token: str, secrets: TenantSecrets, *, leeway: int = 0) -> Principal:
+def verify_host_token(
+    token: str,
+    secrets: TenantSecrets,
+    *,
+    leeway: int = 0,
+    audience: str | None = None,
+) -> Principal:
     """Verify a host JWT and return the derived Principal, else raise AuthError.
 
     We read the unverified `iss` first only to look up which secret to verify
     against — no claim is trusted until `jwt.decode` validates the signature,
     `exp`, and the presence of all required claims.
+
+    `audience` is OPTIONAL (SEC-07): when set (from `settings.jwt_audience`) we
+    pass it to `jwt.decode` and require the `aud` claim, so a token minted for a
+    different service sharing the tenant secret is rejected. When None (default,
+    and under the unit suite) audience is neither required nor checked — exactly
+    the prior behaviour, so existing tokens stay valid.
     """
     try:
         iss = jwt.decode(token, options={"verify_signature": False}).get("iss")
@@ -52,18 +64,25 @@ def verify_host_token(token: str, secrets: TenantSecrets, *, leeway: int = 0) ->
     if secret is None:
         raise AuthError(f"unknown tenant: {iss!r}")
 
+    # Only require/validate `aud` when an audience is configured — keep it
+    # optional so callers (and the unit suite) that mint audience-less tokens
+    # are unaffected.
+    require = [*_REQUIRED, "aud"] if audience is not None else _REQUIRED
     try:
         claims = jwt.decode(
             token,
             secret,
             algorithms=_ALGORITHMS,
             leeway=leeway,
-            options={"require": _REQUIRED},
+            audience=audience,
+            options={"require": require},
         )
     except jwt.ExpiredSignatureError as exc:
         raise AuthError("token expired") from exc
     except jwt.MissingRequiredClaimError as exc:
         raise AuthError(f"missing required claim: {exc.claim}") from exc
+    except jwt.InvalidAudienceError as exc:
+        raise AuthError(f"invalid audience: {exc}") from exc
     except jwt.InvalidAlgorithmError as exc:
         raise AuthError(f"disallowed algorithm: {exc}") from exc
     except jwt.InvalidTokenError as exc:
