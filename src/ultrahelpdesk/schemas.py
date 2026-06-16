@@ -131,15 +131,17 @@ class Resolution(BaseModel):
     answer: str
     citations: list[Citation] = Field(default_factory=list)
     confident: bool = Field(description="False when retrieved context is insufficient to answer")
+    # NOTE: NO ge/le here. Pydantic emits those as JSON-schema minimum/maximum,
+    # which Anthropic's structured-output (output_config.format.schema) REJECTS for
+    # number types ("maximum, minimum are not supported") → a 400 on every call.
+    # The 0.0–1.0 range is conveyed in the description and clamped in decide().
     confidence: float = Field(
         0.0,
-        ge=0.0,
-        le=1.0,
         description=(
-            "How sure you are (0.0–1.0) that the answer FULLY and correctly resolves the "
-            "question using ONLY the reference info. Be conservative: ≥0.8 only when the "
-            "reference clearly covers it. The product auto-answers the user ONLY at ≥0.8; "
-            "below that a human operator takes over — do not inflate."
+            "How sure you are, from 0.0 to 1.0, that the answer FULLY and correctly "
+            "resolves the question using ONLY the reference info. Be conservative: use "
+            "≥0.8 only when the reference clearly covers it. The product auto-answers the "
+            "user ONLY at ≥0.8; below that a human operator takes over — do not inflate."
         ),
     )
 

@@ -77,7 +77,7 @@ def decide(ai_mode: AIMode, result: TicketResult | None) -> Decision:
     # (>= ANSWER_CONFIDENCE_THRESHOLD); otherwise DON'T reply and hand off to a human.
     needs_human = bool(result and result.classification and result.classification.needs_human)
     res = result.resolution if result else None
-    confidence = float(res.confidence) if res else 0.0
+    confidence = max(0.0, min(1.0, float(res.confidence))) if res else 0.0
     confident = bool(res and res.confident) and confidence >= ANSWER_CONFIDENCE_THRESHOLD
     no_resolution = result is None or result.resolution is None
     blocked_or_escalated = bool(result and result.escalated)

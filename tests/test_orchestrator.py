@@ -278,3 +278,14 @@ async def test_handle_cross_tenant_ticket_is_isolated() -> None:
     # acme's ticket untouched (still only the initial message, still open).
     assert [m.body for m in await store.list_messages("acme", tid)] == ["initial"]
     assert (await store.get_ticket("acme", tid)).status is TicketStatus.open
+
+
+def test_resolution_schema_has_no_numeric_bounds() -> None:
+    # Anthropic's structured-output (output_config.format.schema) REJECTS JSON-schema
+    # `minimum`/`maximum` on number types with a 400. Pydantic emits those from
+    # Field(ge=/le=), so the structured Resolution model must not use them — this
+    # guards against re-introducing the regression that broke every resolve call.
+    import json
+
+    schema = json.dumps(Resolution.model_json_schema())
+    assert "minimum" not in schema and "maximum" not in schema
