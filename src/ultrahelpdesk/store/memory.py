@@ -8,6 +8,7 @@ on a ticket after `_owned` confirms it belongs to the caller's tenant.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from typing import Any
 from uuid import uuid4
 
 from ..schemas import Message, Role, SupportReport, Tenant, Ticket, TicketStatus
@@ -96,7 +97,7 @@ class InMemoryStore:
         out.sort(key=lambda t: t.created_at)
         return out
 
-    async def ticket_overview(self, limit: int = 10) -> dict:
+    async def ticket_overview(self, limit: int = 10) -> dict[str, Any]:
         counts: dict[str, int] = {}
         for t in self._tickets.values():
             counts[t.status.value] = counts.get(t.status.value, 0) + 1
@@ -183,7 +184,7 @@ class InMemoryStore:
         opened_by: str = "external",
         created_at: datetime | None = None,
         updated_at: datetime | None = None,
-        messages: list[StoredMessage | dict] | None = None,
+        messages: list[StoredMessage | dict[str, Any]] | None = None,
         draft: str | None = None,
         classified: bool = False,
         first_user_message: str | None = None,
@@ -287,7 +288,7 @@ class InMemoryStore:
         self._tickets[ticket_id] = updated
         return updated
 
-    async def ticket_stats(self, tenant: str | None = None) -> dict:
+    async def ticket_stats(self, tenant: str | None = None) -> dict[str, Any]:
         tickets = [t for t in self._tickets.values() if tenant is None or t.tenant_id == tenant]
         by_status: dict[str, int] = {}
         by_category: dict[str, int] = {}

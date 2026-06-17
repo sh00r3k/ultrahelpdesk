@@ -15,7 +15,7 @@ never raw threads.
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from typing import Awaitable, Callable
+from typing import Any, Awaitable, Callable
 from uuid import uuid4
 
 from agentkit import get_logger
@@ -24,7 +24,7 @@ from .config import NODE_TIERS
 from .embeddings import Embedder, cosine
 from .embeddings import embed as _real_embed
 from .rag.chunk import sanitize_untrusted
-from .schemas import DevTask, Insights, Role, SupportReport, Ticket
+from .schemas import DevTask, Insights, Role, SupportReport, SupportStats, Ticket
 from .stats import tenant_stats
 from .store import Store
 
@@ -88,7 +88,9 @@ async def _cluster_by_category(
     return list(groups.values())
 
 
-def _summarise_cluster(cluster: list[tuple[str, str]], category_of: dict[str, str]) -> dict:
+def _summarise_cluster(
+    cluster: list[tuple[str, str]], category_of: dict[str, str]
+) -> dict[str, Any]:
     """Compact cluster summary for the LLM. Carries the dominant category so the
     LLM can tell a bug/dev cluster from a how-to one when extracting dev tasks."""
     ids = [tid for tid, _ in cluster]
@@ -111,7 +113,7 @@ def _summarise_cluster(cluster: list[tuple[str, str]], category_of: dict[str, st
     }
 
 
-def _render_cluster_line(s: dict) -> str:
+def _render_cluster_line(s: dict[str, Any]) -> str:
     """Render one cluster for the LLM prompt with each example wrapped in
     untrusted-data delimiters (SEC-11). Metadata (category/count/ids) is trusted
     helpdesk-derived data; the example bodies are customer-influenced and are
@@ -142,7 +144,7 @@ def _severity_for(count: int) -> str:
     return "low"
 
 
-def _dev_tasks_from_clusters(summaries: list[dict]) -> list[DevTask]:
+def _dev_tasks_from_clusters(summaries: list[dict[str, Any]]) -> list[DevTask]:
     """Deterministic dev-task backlog from bug/dev-category clusters.
 
     Used when the LLM produces no dev_tasks, so the engineering backlog reflects
@@ -200,7 +202,7 @@ _SYSTEM = (
 )
 
 
-def _render_markdown(insights: Insights, stats) -> str:
+def _render_markdown(insights: Insights, stats: SupportStats) -> str:
     lines: list[str] = ["# Support Intelligence Report", ""]
     lines.append(
         f"**Tickets:** {stats.total}  |  **Resolution rate:** {stats.resolution_rate:.0%}  "

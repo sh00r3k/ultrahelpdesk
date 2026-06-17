@@ -23,7 +23,10 @@ a product user — there is no outbound user path anywhere in this module.
 
 from __future__ import annotations
 
-from typing import Awaitable, Callable, Protocol
+from typing import TYPE_CHECKING, Awaitable, Callable, Protocol
+
+if TYPE_CHECKING:
+    from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 from agentkit import get_logger
 
@@ -50,7 +53,9 @@ class SchedulerLike(Protocol):
     """The slice of APScheduler.AsyncIOScheduler the wiring uses. A fake in tests
     only needs `add_job` + `start`; this keeps `register_jobs` infra-free."""
 
-    def add_job(self, func: Callable, trigger: object = ..., **kwargs: object) -> object: ...
+    def add_job(
+        self, func: Callable[..., object], trigger: object = ..., **kwargs: object
+    ) -> object: ...
 
     def start(self) -> None: ...
 
@@ -91,7 +96,7 @@ async def run_daily_batch(
     insights: InsightsFn = _default_insights,
     kb_refresh: KbRefreshFn = _default_kb_refresh,
     period_days: int | None = None,
-) -> dict[str, dict]:
+) -> dict[str, dict[str, object]]:
     """Run the daily pipeline for every tenant: kb_refresh → analyze → insights.
 
     Returns a per-tenant summary {tenant: {classified, report_id|error}} for logs
@@ -101,10 +106,10 @@ async def run_daily_batch(
     mark_insights, which feed last_analyze_at / last_insights_at in /metrics.json.
     """
     days = period_days if period_days is not None else settings.scheduler_insights_period_days
-    summary: dict[str, dict] = {}
+    summary: dict[str, dict[str, object]] = {}
     for tenant in await store.list_tenants():
         tid = tenant.id
-        entry: dict = {}
+        entry: dict[str, object] = {}
         try:
             await kb_refresh(store, tid)
         except Exception:  # KB refresh failure must not block analyze/insights
@@ -145,7 +150,7 @@ def register_jobs(
     settings.scheduler_cron_hour/minute (default 03:00). The registered job is an
     async coroutine function (AsyncIOScheduler awaits it on its loop). When a
     shared DB `pool` is given the default analyze grounds drafts via pgvector."""
-    from apscheduler.triggers.cron import CronTrigger  # type: ignore[import-untyped]
+    from apscheduler.triggers.cron import CronTrigger
 
     if analyze is None:
         analyze = _make_default_analyze(pool) if pool is not None else _default_analyze
@@ -183,14 +188,14 @@ def start_scheduler(
     insights: InsightsFn = _default_insights,
     kb_refresh: KbRefreshFn = _default_kb_refresh,
     pool: object | None = None,
-):
+) -> AsyncIOScheduler:
     """Build an AsyncIOScheduler, register the daily job, start it, and return it.
 
     Called from the FastAPI lifespan ONLY when settings.run_scheduler is True
     (prod-like env). Returns the live scheduler so the lifespan can shut it down
     cleanly. Imported lazily so importing this module under tests never requires
     a running asyncio loop."""
-    from apscheduler.schedulers.asyncio import AsyncIOScheduler  # type: ignore[import-untyped]
+    from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
     scheduler = AsyncIOScheduler()
     register_jobs(

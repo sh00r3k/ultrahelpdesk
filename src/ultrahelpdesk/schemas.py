@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import StrEnum
+from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -247,7 +248,7 @@ class SupportReport(BaseModel):
     period_start: datetime
     period_end: datetime
     markdown: str
-    stats: dict
+    stats: dict[str, Any]
     created_at: datetime
 
 

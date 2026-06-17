@@ -73,7 +73,12 @@ def _rate_limit_exceeded_handler(request: Request, exc: Exception) -> Response:
         status_code=429,
         content={"detail": f"rate limit exceeded: {exc.detail}"},
     )
-    return request.app.state.limiter._inject_headers(response, request.state.view_rate_limit)
+    # slowapi's _inject_headers is untyped; it returns the same Response with
+    # rate-limit headers injected.
+    injected: Response = request.app.state.limiter._inject_headers(
+        response, request.state.view_rate_limit
+    )
+    return injected
 
 
 def install_rate_limiting(app: FastAPI, settings: Settings) -> Limiter:

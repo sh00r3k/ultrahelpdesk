@@ -6,12 +6,19 @@ import argparse
 import asyncio
 import secrets
 import sys
+from collections.abc import Awaitable, Callable
+from typing import TYPE_CHECKING, TypeVar
 
 import psycopg
 
 from .config import AIMode, settings
 from .store import PgStore
 from .store.pg import DDL
+
+if TYPE_CHECKING:
+    from .schemas import SupportReport
+
+_R = TypeVar("_R")
 
 
 def _provision_tenant(
@@ -63,7 +70,7 @@ def _provision_tenant(
     return tenant_id, secret
 
 
-async def _with_pg_store(dsn: str, fn):
+async def _with_pg_store(dsn: str, fn: Callable[[PgStore], Awaitable[_R]]) -> _R:
     """Open an async pool for `dsn`, build a PgStore, run `await fn(store)`.
 
     Used by the CLI commands that drive the now-async store/analysis/insights/
@@ -209,10 +216,10 @@ def main(argv: list[str] | None = None) -> int:
         ns = args.kb_namespace or doc.get("kb_namespace") or args.tenant
         entries = doc.get("entries", [])
 
-        async def _run(store):
+        async def _run_kb_ingest(store: PgStore) -> dict[str, int]:
             return await ingest_entries(store, args.tenant, ns, entries)
 
-        result = asyncio.run(_with_pg_store(dsn, _run))
+        result = asyncio.run(_with_pg_store(dsn, _run_kb_ingest))
         print(
             f"[kb-ingest] tenant={args.tenant} ns={ns} "
             f"docs={result['docs']} chunks={result['chunks']} upserted={result['upserted']}"
@@ -237,10 +244,10 @@ def main(argv: list[str] | None = None) -> int:
         # tenant kb_namespace by using `kb-ingest` instead when that matters.
         ns = root.name if root.is_dir() else root.stem
 
-        async def _run(store):
+        async def _run_ingest(store: PgStore) -> dict[str, int]:
             return await ingest_entries(store, ns, ns, entries)
 
-        result = asyncio.run(_with_pg_store(dsn, _run))
+        result = asyncio.run(_with_pg_store(dsn, _run_ingest))
         print(f"[ingest] ns={ns} files={len(entries)} chunks={result['chunks']}")
         print(json.dumps(result))
         return 0
@@ -248,17 +255,18 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "eval":
         from ultrahelpdesk.eval.run import run_eval
 
-        return run_eval()
+        exit_code: int = run_eval()
+        return exit_code
 
     if args.cmd == "analyze":
         from .analysis import analyze_tenant
 
         dsn = args.database_url or settings.database_url
 
-        async def _run(store):
+        async def _run_analyze(store: PgStore) -> int:
             return await analyze_tenant(store, args.tenant, limit=args.limit, pool=store.pool)
 
-        done = asyncio.run(_with_pg_store(dsn, _run))
+        done = asyncio.run(_with_pg_store(dsn, _run_analyze))
         print(f"[analyze] tenant={args.tenant} classified={done}")
         return 0
 
@@ -268,12 +276,12 @@ def main(argv: list[str] | None = None) -> int:
 
         dsn = args.database_url or settings.database_url
 
-        async def _run(store):
+        async def _run_insights(store: PgStore) -> SupportReport:
             return await generate_insights(
                 store, args.tenant, period_days=_parse_period_days(args.period)
             )
 
-        report = asyncio.run(_with_pg_store(dsn, _run))
+        report = asyncio.run(_with_pg_store(dsn, _run_insights))
         print(f"[insights] tenant={args.tenant} report={report.id}")
         print(report.markdown)
         return 0
@@ -285,12 +293,12 @@ def main(argv: list[str] | None = None) -> int:
         src = PgSource(args.source_dsn)
         tenant = args.tenant or args.product
 
-        async def _run(store):
+        async def _run_backfill(store: PgStore) -> int:
             if args.product == "acme":
                 return await src.backfill_acme(store, tenant, limit=args.limit)
             return await src.backfill_demo(store, tenant, limit=args.limit)
 
-        n = asyncio.run(_with_pg_store(dsn, _run))
+        n = asyncio.run(_with_pg_store(dsn, _run_backfill))
         print(f"[backfill] product={args.product} tenant={tenant} tickets={n}")
         return 0
     return 1

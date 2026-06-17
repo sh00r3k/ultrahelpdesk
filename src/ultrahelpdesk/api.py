@@ -18,7 +18,7 @@ import asyncio
 import json
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import AsyncIterator, Awaitable, Callable
+from typing import Any, AsyncIterator, Awaitable, Callable, cast
 
 import jwt
 from agentkit import get_logger
@@ -28,6 +28,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ValidationError
 from sse_starlette.sse import EventSourceResponse
+from starlette.responses import Response
 
 from . import composition
 from .auth import AuthError, verify_host_token
@@ -40,7 +41,7 @@ from .events import (
     ticket_channel,
     ticket_new_event,
 )
-from .graph import build_graph, to_result
+from .graph import TicketState, build_graph, to_result
 from .ingest import SignatureError, ingest_webhook, verify_signature
 from .orchestrator import assert_transition
 from .ratelimit import install_rate_limiting
@@ -148,7 +149,9 @@ install_rate_limiting(app, settings)
 
 
 @app.middleware("http")
-async def _metrics_middleware(request: Request, call_next):
+async def _metrics_middleware(
+    request: Request, call_next: Callable[[Request], Awaitable[Response]]
+) -> Response:
     """Record every served request into the in-process metrics counters.
 
     Feeds error_rate_5m / request volume for GET /metrics.json (the monitoring
@@ -251,10 +254,16 @@ async def get_invoke(
     async def _invoke(text: str) -> TicketResult:
         from .observability import run_config
 
-        final = await graph.ainvoke(
-            {"ticket_id": "tkt_inline", "text": text},
-            config=run_config(
-                tenant=principal.tenant, ticket_id="tkt_inline", run_name="live-ticket"
+        state: TicketState = {"ticket_id": "tkt_inline", "text": text}
+        # ainvoke's default (v1) overload is typed dict[str, Any] | Any; the graph
+        # actually returns the TicketState channel dict, so narrow for to_result.
+        final = cast(
+            "TicketState",
+            await graph.ainvoke(
+                state,
+                config=run_config(
+                    tenant=principal.tenant, ticket_id="tkt_inline", run_name="live-ticket"
+                ),
             ),
         )
         return to_result(final)
@@ -310,13 +319,13 @@ def _publish_new_messages_since(
 _log = get_logger("ultrahelpdesk.api")
 
 
-def _spawn_bg(coro) -> None:  # noqa: ANN001 - a coroutine
+def _spawn_bg(coro: Awaitable[None]) -> None:
     """Fire-and-forget a coroutine on the running loop so a user's POST returns
     instantly (the AI work runs out of band, streaming its result over SSE).
     Logs failures — an unawaited task would otherwise swallow exceptions."""
-    task = asyncio.create_task(coro)
+    task = asyncio.ensure_future(coro)
 
-    def _done(t: "asyncio.Task") -> None:
+    def _done(t: "asyncio.Task[None]") -> None:
         exc = t.exception()
         if exc is not None:
             _log.error("ai_policy.bg_failed", error=str(exc), exc_info=exc)
@@ -582,7 +591,7 @@ async def stream_ticket(
     channel = ticket_channel(principal.tenant, ticket_id)
     snapshot = await s.list_messages(principal.tenant, ticket_id)
 
-    async def gen() -> AsyncIterator[dict]:
+    async def gen() -> AsyncIterator[dict[str, Any]]:
         # Initial snapshot so a (re)connecting client never misses prior turns.
         for m in snapshot:
             ev = message_event(principal.tenant, ticket_id, m.model_dump(mode="json"))
@@ -613,7 +622,7 @@ async def stream_staff(
 
     channel = staff_channel(principal.tenant)
 
-    async def gen() -> AsyncIterator[dict]:
+    async def gen() -> AsyncIterator[dict[str, Any]]:
         async for event in hub.subscribe(channel):
             if await request.is_disconnected():
                 break
@@ -625,7 +634,7 @@ async def stream_staff(
 # --- fleet ops (cross-tenant, read-only) ----------------------------------
 
 
-def ops_guard(authorization: str | None = Header(default=None)) -> dict:
+def ops_guard(authorization: str | None = Header(default=None)) -> dict[str, Any]:
     """Authorize a fleet-ops caller (the dashboard): a token signed with the
     shared fleet secret (settings.ops_jwt_secret), role admin/manager. Distinct
     from the per-tenant HMAC path — this is cross-tenant and read-only."""
@@ -646,7 +655,9 @@ def ops_guard(authorization: str | None = Header(default=None)) -> dict:
 
 
 @app.get("/admin/overview")
-async def admin_overview(_: dict = Depends(ops_guard), s: Store = Depends(get_store)) -> dict:
+async def admin_overview(
+    _: dict[str, Any] = Depends(ops_guard), s: Store = Depends(get_store)
+) -> dict[str, Any]:
     """Read-only cross-tenant ticket overview for the fleet dashboard."""
     return await s.ticket_overview()
 
@@ -666,7 +677,7 @@ async def admin_overview(_: dict = Depends(ops_guard), s: Store = Depends(get_st
 
 @app.get("/admin/tickets", response_model=list[Ticket])
 async def admin_list_tickets(
-    _: dict = Depends(ops_guard),
+    _: dict[str, Any] = Depends(ops_guard),
     s: Store = Depends(get_store),
     tenant: str = Query(...),
     status: TicketStatus | None = Query(default=None),
@@ -684,7 +695,7 @@ async def admin_list_tickets(
 async def admin_get_ticket_thread(
     tenant: str,
     ticket_id: str,
-    _: dict = Depends(ops_guard),
+    _: dict[str, Any] = Depends(ops_guard),
     s: Store = Depends(get_store),
 ) -> StaffTicketView:
     """Cross-tenant: the full thread for one ticket (ops-auth) — ticket +
@@ -709,7 +720,7 @@ async def admin_reply(
     tenant: str,
     ticket_id: str,
     req: ReplyRequest,
-    claims: dict = Depends(ops_guard),
+    claims: dict[str, Any] = Depends(ops_guard),
     s: Store = Depends(get_store),
 ) -> TicketView:
     """Cross-tenant ops HUMAN reply (the dashboard operator's send).
@@ -750,7 +761,7 @@ async def admin_reply(
 async def admin_close(
     tenant: str,
     ticket_id: str,
-    _: dict = Depends(ops_guard),
+    _: dict[str, Any] = Depends(ops_guard),
     s: Store = Depends(get_store),
 ) -> Ticket:
     """Cross-tenant ops close (ops-auth). An OPERATOR force-close: closes from ANY
@@ -819,10 +830,10 @@ async def webhook_tickets(
 
 @app.get("/admin/stats")
 async def admin_stats(
-    _: dict = Depends(ops_guard),
+    _: dict[str, Any] = Depends(ops_guard),
     s: Store = Depends(get_store),
     tenant: str | None = Query(default=None),
-) -> dict:
+) -> dict[str, Any]:
     """ok/not-ok + breakdowns. ?tenant=<t> for one tenant, omit for the fleet."""
     from .stats import fleet_stats, tenant_stats
 
@@ -832,10 +843,10 @@ async def admin_stats(
 
 @app.get("/admin/insights")
 async def admin_insights(
-    _: dict = Depends(ops_guard),
+    _: dict[str, Any] = Depends(ops_guard),
     s: Store = Depends(get_store),
     tenant: str = Query(...),
-) -> dict:
+) -> dict[str, Any]:
     """Latest persisted insights report for a tenant: {markdown, stats, created_at}."""
     report = await s.get_latest_report(tenant)
     if report is None:
@@ -849,10 +860,10 @@ async def admin_insights(
 
 @app.get("/admin/issues")
 async def admin_issues(
-    _: dict = Depends(ops_guard),
+    _: dict[str, Any] = Depends(ops_guard),
     s: Store = Depends(get_store),
     tenant: str = Query(...),
-) -> dict:
+) -> dict[str, Any]:
     """Structured dev-tasks/issues from the latest insights report (decision 3).
 
     Returns the `issues` array persisted in the report's stats — the migrated
@@ -870,10 +881,10 @@ async def admin_issues(
 @app.post("/admin/analyze")
 async def admin_analyze(
     request: Request,
-    _: dict = Depends(ops_guard),
+    _: dict[str, Any] = Depends(ops_guard),
     s: Store = Depends(get_store),
     tenant: str = Query(...),
-) -> dict:
+) -> dict[str, Any]:
     """Run the draft+intent batch over a tenant's unclassified ingested tickets."""
     from .analysis import analyze_tenant
 
@@ -884,11 +895,11 @@ async def admin_analyze(
 
 @app.post("/admin/insights/generate")
 async def admin_generate_insights(
-    _: dict = Depends(ops_guard),
+    _: dict[str, Any] = Depends(ops_guard),
     s: Store = Depends(get_store),
     tenant: str = Query(...),
     period: str = Query(default="30d"),
-) -> dict:
+) -> dict[str, Any]:
     """Generate + persist a fresh insights report. `period` like '30d' / '7d'."""
     from .insights import generate_insights
 
@@ -940,9 +951,9 @@ class KbIngestRequest(BaseModel):
 @app.post("/admin/kb/ingest")
 async def admin_kb_ingest(
     req: KbIngestRequest,
-    _: dict = Depends(ops_guard),
+    _: dict[str, Any] = Depends(ops_guard),
     s: Store = Depends(get_store),
-) -> dict:
+) -> dict[str, Any]:
     """Chunk + embed + upsert KB entries for a tenant namespace (idempotent).
 
     ops-gated (cross-tenant fleet op). The embedder is the real Ollama embedder;
@@ -961,10 +972,10 @@ async def admin_kb_ingest(
 
 @app.get("/admin/kb/stats")
 async def admin_kb_stats(
-    _: dict = Depends(ops_guard),
+    _: dict[str, Any] = Depends(ops_guard),
     s: Store = Depends(get_store),
     tenant: str | None = Query(default=None),
-) -> dict:
+) -> dict[str, Any]:
     """Chunk count per kb_namespace. ?tenant=<t> to scope to one tenant."""
     return {"namespaces": await s.kb_stats(tenant)}
 
@@ -1135,7 +1146,7 @@ async def readyz() -> JSONResponse:
 
 
 @app.get("/metrics.json")
-async def metrics_json(s: Store = Depends(get_store)) -> dict:
+async def metrics_json(s: Store = Depends(get_store)) -> dict[str, Any]:
     """Lightweight scrape surface for the fleet monitor (PUBLIC, cheap).
 
     Mirrors the agentkit metrics idea but self-contained: in-process counters

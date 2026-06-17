@@ -312,7 +312,7 @@ class PgStore:
         )
         return ticket, msg
 
-    async def ticket_overview(self, limit: int = 10) -> dict:
+    async def ticket_overview(self, limit: int = 10) -> dict[str, Any]:
         async with self._dict_conn() as conn:
             cur = await conn.execute("SELECT status, count(*) AS n FROM ticket GROUP BY status")
             counts = {r["status"]: r["n"] for r in await cur.fetchall()}
@@ -437,7 +437,7 @@ class PgStore:
         opened_by: str = "external",
         created_at: datetime | None = None,
         updated_at: datetime | None = None,
-        messages: list[StoredMessage | dict] | None = None,
+        messages: list[StoredMessage | dict[str, Any]] | None = None,
         draft: str | None = None,
         classified: bool = False,
         first_user_message: str | None = None,
@@ -556,9 +556,9 @@ class PgStore:
             row = await cur.fetchone()
             return self._ticket(row) if row else None
 
-    async def ticket_stats(self, tenant: str | None = None) -> dict:
+    async def ticket_stats(self, tenant: str | None = None) -> dict[str, Any]:
         where = "WHERE tenant_id = %s" if tenant is not None else ""
-        params: tuple = (tenant,) if tenant is not None else ()
+        params: tuple[str, ...] = (tenant,) if tenant is not None else ()
         async with self._dict_conn() as conn:
             cur = await conn.execute(
                 f"SELECT status, count(*) AS n FROM ticket {where} GROUP BY status", params
@@ -693,7 +693,7 @@ class PgStore:
     async def kb_stats(self, tenant: str | None = None) -> dict[str, int]:
         """Chunk count per kb_namespace (optionally scoped to one tenant)."""
         where = "WHERE tenant_id = %s" if tenant is not None else ""
-        params: tuple = (tenant,) if tenant is not None else ()
+        params: tuple[str, ...] = (tenant,) if tenant is not None else ()
         async with self._dict_conn() as conn:
             cur = await conn.execute(
                 f"SELECT kb_namespace, count(*) AS n FROM kb_chunk {where}"

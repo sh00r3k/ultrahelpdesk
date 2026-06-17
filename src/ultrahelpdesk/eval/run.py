@@ -24,20 +24,23 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
+from typing import Any
 
 GOLDEN = Path(__file__).parent / "golden.jsonl"
 TOP_K = 4
 MIN_PASS_RATE = 0.8
 
 
-def _load() -> tuple[list[dict], list[dict]]:
+def _load() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     records = [json.loads(line) for line in GOLDEN.read_text().splitlines() if line.strip()]
     docs = [r for r in records if r.get("kind") == "doc"]
     cases = [r for r in records if r.get("kind") == "case"]
     return docs, cases
 
 
-async def _score(docs: list[dict], cases: list[dict]) -> tuple[int, int, float, list[str]]:
+async def _score(
+    docs: list[dict[str, Any]], cases: list[dict[str, Any]]
+) -> tuple[int, int, float, list[str]]:
     """Return (hits, answerable_total, mrr, report_lines) over answerable cases."""
     from ultrahelpdesk.rag import InMemoryRetriever
 

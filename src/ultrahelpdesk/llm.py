@@ -16,7 +16,7 @@ graph.to_result sums CostRecord.cost_usd and the eval asserts per-node tier cost
 
 from __future__ import annotations
 
-from typing import TypeVar
+from typing import TypeVar, cast
 
 from agentkit import LLMClient, Usage, get_logger
 from pydantic import BaseModel
@@ -97,12 +97,16 @@ async def _parse_with_retry(
     gateway faults (5xx / connection / timeout / rate-limit). Refusals, schema
     misses and cost-ceiling breaches are NOT retried (they raise non-transient
     types tenacity ignores), so deterministic failures still surface at once."""
-    return await client().parse(
-        messages=messages,
-        response_format=output_format,
-        model=model_id,
-        max_tokens=max_tokens,
-        timeout=_LLM_TIMEOUT_S,
+    # agentkit ships no py.typed, so parse() is seen as untyped (-> Any).
+    return cast(
+        "tuple[T, Usage]",
+        await client().parse(
+            messages=messages,
+            response_format=output_format,
+            model=model_id,
+            max_tokens=max_tokens,
+            timeout=_LLM_TIMEOUT_S,
+        ),
     )
 
 

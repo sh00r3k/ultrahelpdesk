@@ -23,6 +23,7 @@ from __future__ import annotations
 from typing import Any
 
 from agentkit import get_logger
+from langchain_core.runnables import RunnableConfig
 
 from .config import settings
 
@@ -76,7 +77,7 @@ def run_config(
     tenant: str | None = None,
     ticket_id: str | None = None,
     run_name: str | None = None,
-) -> dict[str, Any]:
+) -> RunnableConfig:
     """LangGraph `config` dict carrying the Langfuse callback when enabled.
 
     Returns `{"callbacks": [handler]}` when tracing is on, else `{}` so a disabled
@@ -114,7 +115,7 @@ def trace_insights_llm(insights_llm: Any, *, tenant: str) -> Any:
         log.warning("langfuse client init failed; insights tracing disabled")
         return insights_llm
 
-    async def _traced(system: str, user: str):
+    async def _traced(system: str, user: str) -> Any:
         trace = lf.trace(
             name="insights-llm",
             metadata={"agent": "ultrahelpdesk", "tenant": tenant},

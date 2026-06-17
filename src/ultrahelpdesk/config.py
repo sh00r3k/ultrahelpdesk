@@ -36,7 +36,7 @@ __all__ = [
 ]
 
 
-class Settings(BaseAgentSettings):
+class Settings(BaseAgentSettings):  # type: ignore[misc]  # agentkit untyped (no py.typed): BaseAgentSettings is Any
     # Built ON agentkit's BaseAgentSettings — the helpdesk is a fleet agent that
     # consumes the platform toolkit. The shared infra/identity fields come from the
     # base; the helpdesk-specific fields below extend it. agentkit helpers

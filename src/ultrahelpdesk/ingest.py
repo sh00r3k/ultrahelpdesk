@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+from typing import Any
 
 from agentkit import get_logger
 
@@ -95,7 +96,9 @@ _AUTHOR_ROLE = {
 }
 
 
-def _map_messages(messages: list[WebhookMessage], opened_by: str = "external") -> list[dict]:
+def _map_messages(
+    messages: list[WebhookMessage], opened_by: str = "external"
+) -> list[dict[str, Any]]:
     """Map webhook messages to store rows (author_role/author_sub/is_ai).
 
     A product sends a ROLE token as `author` ("user"/"staff"/"bot"), not an
@@ -104,7 +107,7 @@ def _map_messages(messages: list[WebhookMessage], opened_by: str = "external") -
     opener identity (`opened_by`, e.g. their email) on user turns for display;
     staff/AI turns keep their role token (the dashboard labels them anyway).
     """
-    out: list[dict] = []
+    out: list[dict[str, Any]] = []
     for m in messages:
         role, is_ai = _AUTHOR_ROLE.get(m.author, (Role.user, False))
         author_sub = opened_by if role is Role.user else m.author

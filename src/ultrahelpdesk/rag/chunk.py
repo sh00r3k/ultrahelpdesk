@@ -19,6 +19,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass, field
+from typing import Any
 from uuid import uuid4
 
 # Invisible / direction-control code points an attacker can hide instructions in
@@ -68,7 +69,7 @@ def _slug(text: str, fallback: str) -> str:
     return s[:64] or fallback
 
 
-def faq_to_chunks(entries: list[dict]) -> list[KbChunk]:
+def faq_to_chunks(entries: list[dict[str, Any]]) -> list[KbChunk]:
     """Map FAQ ``{doc_id?, question, answer, tags?}`` entries to single chunks.
 
     ``doc_id`` is honoured when supplied (so a host can keep stable ids for

@@ -13,11 +13,12 @@ posts anything to a user — it only populates the retrieval corpus.
 
 from __future__ import annotations
 
-from typing import Awaitable, Callable
+from typing import Any, Awaitable, Callable
 
 from agentkit import get_logger
 
 from .rag.chunk import KbChunk, faq_to_chunks
+from .store import Store
 
 log = get_logger("ultrahelpdesk.kb_ingest")
 
@@ -30,19 +31,19 @@ async def _default_embedder(texts: list[str]) -> list[list[float]]:
     return await embed(texts)
 
 
-def chunk_entries(entries: list[dict]) -> list[KbChunk]:
+def chunk_entries(entries: list[dict[str, Any]]) -> list[KbChunk]:
     """Turn a mixed list of FAQ/doc entries into KbChunks (see rag.chunk)."""
     return faq_to_chunks(entries)
 
 
 async def ingest_entries(
-    store,
+    store: Store,
     tenant: str,
     kb_namespace: str,
-    entries: list[dict],
+    entries: list[dict[str, Any]],
     *,
     embedder: Embedder | None = None,
-) -> dict:
+) -> dict[str, int]:
     """Chunk + embed + upsert ``entries`` for ``tenant``/``kb_namespace``.
 
     Returns ``{docs, chunks, upserted}``. Embedding is batched (one Ollama call

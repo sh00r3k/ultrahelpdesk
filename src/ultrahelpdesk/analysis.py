@@ -13,7 +13,7 @@ real graph) so tests pass a fake — no LLM, no embeddings, fully offline.
 from __future__ import annotations
 
 import inspect
-from typing import Awaitable, Callable
+from typing import Awaitable, Callable, cast
 
 from agentkit import get_logger
 
@@ -48,19 +48,24 @@ def _default_invoke(
     When Langfuse tracing is enabled the invoke attaches a CallbackHandler tagged
     with tenant + ticket_id (so the batch's traces are findable); disabled it
     attaches nothing and the graph runs exactly as before."""
-    from .graph import build_graph, to_result
+    from .graph import TicketState, build_graph, to_result
 
     graph = build_graph(retriever or InMemoryRetriever())
 
     async def _invoke(text: str, ticket_id: str = "tkt_analysis") -> TicketResult:
         from .observability import run_config
 
-        return to_result(
+        state: TicketState = {"ticket_id": ticket_id, "text": text}
+        # ainvoke's default (v1) overload is typed dict[str, Any] | Any; the graph
+        # actually returns the TicketState channel dict, so narrow for to_result.
+        out = cast(
+            "TicketState",
             await graph.ainvoke(
-                {"ticket_id": ticket_id, "text": text},
+                state,
                 config=run_config(tenant=tenant, ticket_id=ticket_id, run_name="analysis-batch"),
-            )
+            ),
         )
+        return to_result(out)
 
     return _invoke
 

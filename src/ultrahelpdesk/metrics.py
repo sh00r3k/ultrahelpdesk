@@ -23,6 +23,7 @@ import threading
 import time
 from collections import deque
 from datetime import datetime, timezone
+from typing import Any
 
 _START = time.monotonic()
 _WINDOW_S = 300.0  # rolling 5-minute window for error_rate_5m
@@ -110,7 +111,7 @@ def request_window_size() -> int:
         return len(_requests)
 
 
-def snapshot() -> dict:
+def snapshot() -> dict[str, Any]:
     """The non-Store portion of /metrics.json (counters + timestamps)."""
     with _lock:
         analyze = _last_analyze_at.isoformat() if _last_analyze_at else None

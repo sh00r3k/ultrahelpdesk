@@ -17,11 +17,11 @@ this file is the forward-looking plan and the home for the deferred cascades.
 - Offline eval harness ([ADR-0005](adr/0005-offline-eval.md)).
 - Supply chain: `uv.lock`, broad Ruff ruleset, coverage gate, import-linter,
   pre-commit, digest-pinned Docker base images.
+- `mypy --strict` green across `src` (blocking CI gate); only untyped
+  third-party deps carry per-module `ignore_missing_imports` overrides.
 
 ## Next
 
-- **mypy --strict to green** — fix the non-strict errors first (dict_row typing,
-  `graph.py` node), then flip `strict = true` with per-module overrides.
 - **OpenTelemetry spans** — instrument api/llm/store/graph once
   `setup_observability` lands; OTel deps are already declared.
 - **SQLAlchemy Core data layer** ([ADR-0006](adr/0006-sqlalchemy-core-data-layer.md))

@@ -33,8 +33,8 @@ jobs:
         run: uv run ruff format --check src tests
       - name: Mypy
         # Blocking type gate (F1/ARCH-003): the `|| true` mask is gone so type
-        # regressions fail the build. Strict mode is staged separately (see
-        # docs/roadmap.md "mypy-strict" track).
+        # regressions fail the build. Strict mode is ON (`strict = true` in
+        # [tool.mypy]); only untyped third-party deps carry per-module overrides.
         run: uv run mypy src
       - name: Import-linter (architecture gate)
         # Enforces the domain/pricing layer stays framework-free (ARCH-001/004).

@@ -13,7 +13,7 @@ embed_model from the EMBEDDINGS_*-aliased Settings fields.
 
 from __future__ import annotations
 
-from typing import Awaitable, Callable, Protocol
+from typing import Awaitable, Callable, Protocol, cast
 
 from agentkit import get_logger
 
@@ -34,13 +34,14 @@ async def embed(texts: list[str]) -> list[list[float]]:
         return []
     from .llm import client
 
-    return await client().embed_texts(texts)
+    # agentkit ships no py.typed, so embed_texts() is seen as untyped (-> Any).
+    return cast("list[list[float]]", await client().embed_texts(texts))
 
 
 def cosine(a: list[float], b: list[float]) -> float:
     dot = sum(x * y for x, y in zip(a, b))
-    na = sum(x * x for x in a) ** 0.5
-    nb = sum(y * y for y in b) ** 0.5
+    na: float = sum(x * x for x in a) ** 0.5
+    nb: float = sum(y * y for y in b) ** 0.5
     if na == 0 or nb == 0:
         return 0.0
     return dot / (na * nb)

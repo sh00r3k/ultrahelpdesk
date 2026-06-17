@@ -9,15 +9,17 @@ so model choice and cost accounting stay explicit per node.
 
 from __future__ import annotations
 
-from typing import Annotated, Literal, TypedDict
+from typing import Annotated, Any, Literal, TypedDict
 
 from agentkit import get_logger
 from langgraph.graph import END, START, StateGraph
+from langgraph.graph.state import CompiledStateGraph
 
 from . import guardrails, metrics
 from .config import NODE_TIERS, settings
 from .llm import parse_structured
 from .rag import Retriever
+from .rag.retriever import RetrievedChunk
 from .schemas import (
     Citation,
     Classification,
@@ -29,7 +31,7 @@ from .schemas import (
 log = get_logger("ultrahelpdesk.graph")
 
 
-def _accumulate(left: list, right: list) -> list:
+def _accumulate(left: list[CostRecord], right: list[CostRecord]) -> list[CostRecord]:
     return left + right
 
 
@@ -37,7 +39,7 @@ class TicketState(TypedDict, total=False):
     ticket_id: str
     text: str
     classification: Classification
-    chunks: list  # list[RetrievedChunk]
+    chunks: list[RetrievedChunk]
     resolution: Resolution
     escalated: bool
     escalation_summary: str
@@ -127,7 +129,9 @@ async def resolve_node(state: TicketState) -> TicketState:
     return {"resolution": result, "costs": [cost]}
 
 
-def _ground_citations(chunks: list, model_citations: list[Citation]) -> list[Citation]:
+def _ground_citations(
+    chunks: list[RetrievedChunk], model_citations: list[Citation]
+) -> list[Citation]:
     """Rewrite the model's citations to the retrieved chunks it actually cited,
     carrying each chunk's REAL retrieval score (not a model-asserted one).
 
@@ -149,7 +153,7 @@ def _ground_citations(chunks: list, model_citations: list[Citation]) -> list[Cit
             if tok:
                 cited_tokens.add(tok)
 
-    def _is_cited(c) -> bool:
+    def _is_cited(c: RetrievedChunk) -> bool:
         composite = f"{c.doc_id}#{c.chunk_id}"
         return composite in cited_tokens or c.doc_id in cited_tokens
 
@@ -198,7 +202,9 @@ def route_after_resolve(state: TicketState) -> str:
 # --- assembly ------------------------------------------------------------
 
 
-def build_graph(retriever: Retriever):
+def build_graph(
+    retriever: Retriever,
+) -> CompiledStateGraph[TicketState, Any, TicketState, TicketState]:
     g = StateGraph(TicketState)
 
     async def _retrieve(s: TicketState) -> TicketState:

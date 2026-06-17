@@ -25,7 +25,7 @@ from typing import Awaitable, Callable
 from agentkit import get_logger
 
 from ..config import settings
-from .retriever import RetrievedChunk
+from .retriever import RetrievedChunk, Retriever
 
 log = get_logger("ultrahelpdesk.rag.pg")
 
@@ -132,24 +132,24 @@ class FallbackRetriever:
     context" draft rather than a 500. ``primary.search`` already returns [] on an
     embedding failure, so a [] result transparently triggers the backup."""
 
-    primary: object  # Retriever
-    backup: object  # Retriever
+    primary: Retriever
+    backup: Retriever
 
     async def search(self, query: str, *, k: int = 4) -> list[RetrievedChunk]:
         try:
-            hits = await self.primary.search(query, k=k)  # type: ignore[attr-defined]
+            hits = await self.primary.search(query, k=k)
         except Exception:  # noqa: BLE001 - never let retrieval crash the graph
             log.warning("pg_retriever: primary search failed; using backup")
             hits = []
         if hits:
             return hits
         try:
-            return await self.backup.search(query, k=k)  # type: ignore[attr-defined]
+            return await self.backup.search(query, k=k)
         except Exception:  # noqa: BLE001
             return []
 
 
-def tenant_retriever(tenant_id: str, kb_namespace: str, *, pool: object | None = None):
+def tenant_retriever(tenant_id: str, kb_namespace: str, *, pool: object | None = None) -> Retriever:
     """The retriever for a tenant's resolve/draft pass, per settings.use_pgvector.
 
     Prod (use_pgvector=true): a tenant-scoped PgVectorRetriever over the helpdesk

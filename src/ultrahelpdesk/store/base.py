@@ -42,7 +42,7 @@ class KbChunkRow(NamedTuple):
     embedding: list[float]
 
 
-def msg_field(m: StoredMessage | dict, name: str, default: Any = None) -> Any:
+def msg_field(m: StoredMessage | dict[str, Any], name: str, default: Any = None) -> Any:
     """Read a field from a StoredMessage VO or a legacy message dict.
 
     The boundary accepts both shapes (see upsert_external_ticket); this helper
@@ -87,7 +87,7 @@ class Store(Protocol):
         """User view: only tickets the user opened."""
         ...
 
-    async def ticket_overview(self, limit: int = 10) -> dict:
+    async def ticket_overview(self, limit: int = 10) -> dict[str, Any]:
         """Cross-tenant ops view: status counts + recent tickets (all tenants).
 
         For the fleet dashboard's read-only `/admin/overview`; NOT tenant-scoped.
@@ -128,7 +128,7 @@ class Store(Protocol):
         opened_by: str = "external",
         created_at: datetime | None = None,
         updated_at: datetime | None = None,
-        messages: list[StoredMessage | dict] | None = None,
+        messages: list[StoredMessage | dict[str, Any]] | None = None,
         draft: str | None = None,
         classified: bool = False,
         first_user_message: str | None = None,
@@ -161,7 +161,7 @@ class Store(Protocol):
         None when the ticket is missing / cross-tenant."""
         ...
 
-    async def ticket_stats(self, tenant: str | None = None) -> dict:
+    async def ticket_stats(self, tenant: str | None = None) -> dict[str, Any]:
         """Raw aggregates for the stats module. tenant=None => combined (fleet).
 
         Returns {total, by_status, by_category, by_urgency, ratings:[int,...]}.

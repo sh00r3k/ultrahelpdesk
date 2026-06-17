@@ -13,13 +13,16 @@ and resolution_rate but not ok/not_ok, so ok + not_ok need not equal total.
 
 from __future__ import annotations
 
+from typing import Any
+
 from .schemas import SupportStats, TicketStatus
+from .store import Store
 
 _RESOLVED = {TicketStatus.resolved.value, TicketStatus.closed.value}
 _UNRESOLVED = {TicketStatus.open.value, TicketStatus.pending_human.value}
 
 
-def compute_stats(raw: dict, *, tenant: str | None = None) -> SupportStats:
+def compute_stats(raw: dict[str, Any], *, tenant: str | None = None) -> SupportStats:
     """Turn store.ticket_stats() output into a SupportStats with ok/not-ok.
 
     ok/not-ok are computed at the aggregate level. Because raw aggregates don't
@@ -68,9 +71,9 @@ def compute_stats(raw: dict, *, tenant: str | None = None) -> SupportStats:
     )
 
 
-async def tenant_stats(store, tenant: str) -> SupportStats:
+async def tenant_stats(store: Store, tenant: str) -> SupportStats:
     return compute_stats(await store.ticket_stats(tenant), tenant=tenant)
 
 
-async def fleet_stats(store) -> SupportStats:
+async def fleet_stats(store: Store) -> SupportStats:
     return compute_stats(await store.ticket_stats(None), tenant=None)
