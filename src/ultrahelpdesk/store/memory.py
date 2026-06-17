@@ -230,7 +230,7 @@ class InMemoryStore:
                 created_at=created_at or now,
                 draft=draft,
                 classified=classified,
-                **fields,
+                **fields,  # type: ignore[arg-type]  # heterogeneous row dict -> typed model (Phase-3 strict: TypedDict)
             )
             self._external[key] = ticket.id
         self._tickets[ticket.id] = ticket

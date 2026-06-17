@@ -168,7 +168,7 @@ async def ingest_webhook(store: Store, tenant: str, payload: WebhookTicket) -> s
         opened_by=opener,
         created_at=payload.created_at,
         updated_at=payload.updated_at,
-        messages=msgs,
+        messages=msgs,  # type: ignore[arg-type]  # list[dict] invariance vs Sequence (Phase-3 strict)
         draft=draft,
         classified=classified,
         first_user_message=first_user_message(payload.messages),

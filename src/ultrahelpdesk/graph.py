@@ -206,7 +206,7 @@ def build_graph(retriever: Retriever):
 
     g.add_node("classify", classify_node)
     g.add_node("guardrail", guardrail_node)
-    g.add_node("retrieve", _retrieve)
+    g.add_node("retrieve", _retrieve)  # type: ignore[arg-type]  # langgraph async-node stub friction
     g.add_node("resolve", resolve_node)
     g.add_node("escalate", escalate_node)
 
