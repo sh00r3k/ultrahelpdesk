@@ -422,8 +422,14 @@ class TestPgStore(StoreContract):
                     "INSERT INTO tenant (id, name, hmac_secret, ai_mode) VALUES "
                     "(%s, %s, %s, %s), (%s, %s, %s, %s)",
                     (
-                        T_A, "A", "secret-a", AIMode.draft_only.value,
-                        T_B, "B", "secret-b", AIMode.off.value,
+                        T_A,
+                        "A",
+                        "secret-a",
+                        AIMode.draft_only.value,
+                        T_B,
+                        "B",
+                        "secret-b",
+                        AIMode.off.value,
                     ),
                 )
             yield s
@@ -593,13 +599,11 @@ class TestPgVectorLiteral:
         # ints render as floats so the ::vector cast always sees a float literal.
         assert _to_pgvector([1, 2]) == "[1.0,2.0]"  # type: ignore[list-item]
 
-    def test_store_vector_literal_matches_retriever(self) -> None:
-        from ultrahelpdesk.rag.pg_retriever import _to_pgvector
-        from ultrahelpdesk.store.pg import _vector_literal
-
-        # Both helpers must agree on the on-the-wire pgvector literal shape.
-        vec = [0.1, 0.2, 0.3]
-        assert _vector_literal(vec) == _to_pgvector(vec)
+    # NOTE: the store-side `_vector_literal` is gone (ADR-0006): PgStore now binds
+    # the embedding as a native pgvector VECTOR(768) param via SQLAlchemy Core +
+    # `cosine_distance`, so there is no string literal to match against. The
+    # retriever keeps its own `_to_pgvector` (out of scope for the Core migration),
+    # covered by the two tests above.
 
 
 class TestCliBackfillDispatch:

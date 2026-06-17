@@ -13,7 +13,7 @@ import psycopg
 
 from .config import AIMode, settings
 from .store import PgStore
-from .store.pg import DDL
+from .store.pg import provision_schema_sync
 
 if TYPE_CHECKING:
     from .schemas import SupportReport
@@ -52,7 +52,7 @@ def _provision_tenant(
         )
     ns = kb_namespace if kb_namespace is not None else tenant_id
     with psycopg.connect(dsn, autocommit=True) as conn:
-        conn.execute(DDL)  # ensure tables exist before insert (idempotent DDL)
+        provision_schema_sync(conn)  # ensure tables exist before insert (idempotent)
         existing = conn.execute(
             "SELECT hmac_secret FROM tenant WHERE id = %s", (tenant_id,)
         ).fetchone()

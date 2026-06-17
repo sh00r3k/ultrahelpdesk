@@ -47,6 +47,63 @@ jobs:
         # Scores the golden tickets and fails on a quality regression (UHD-T09/F14).
         run: uv run helpdesk eval
 
+  # --- Postgres parity gate (-m pg contract suite) ----------------------------
+  pg-integration:
+    # ubuntu-latest ships a working Docker daemon, so testcontainers can pull
+    # and run pgvector/pgvector:pg16 directly against the runner's Docker. No
+    # DOCKER_HOST override and no TESTCONTAINERS_RYUK_DISABLED are needed here
+    # (ryuk works fine on real rootful Docker); those are only required for
+    # local rootless podman runs — see tests/README.md.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Install uv
+        uses: astral-sh/setup-uv@f0ec1fc3b38f5e7cd731bb6ce540c5af426746bb # v5.4.2
+        with:
+          enable-cache: true
+      - name: Sync deps (locked, reproducible)
+        run: uv sync --locked --group dev
+      - name: Pytest (Postgres contract parity gate)
+        # The -m pg contract suite runs the Store contract against a real
+        # pgvector/pgvector:pg16 testcontainer — the parity gate after the
+        # SQLAlchemy migration. testcontainers pulls the image on demand.
+        run: uv run pytest -m pg -q
+
+  # --- schema drift gate (ADR-0006) -------------------------------------------
+  migrations:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        # pgvector image so the baseline's CREATE EXTENSION vector + VECTOR(768)
+        # column apply; same major as the testcontainer used by -m pg.
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: ultrahelpdesk
+          POSTGRES_PASSWORD: ultrahelpdesk
+          POSTGRES_DB: ultrahelpdesk
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ultrahelpdesk"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://ultrahelpdesk:ultrahelpdesk@localhost:5432/ultrahelpdesk
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Install uv
+        uses: astral-sh/setup-uv@f0ec1fc3b38f5e7cd731bb6ce540c5af426746bb # v5.4.2
+        with:
+          enable-cache: true
+      - name: Sync deps (locked, reproducible)
+        run: uv sync --locked --group dev
+      - name: Alembic upgrade head
+        # The baseline must build a complete schema (tables + ivfflat + partial
+        # unique + vector extension + RLS) on a fresh DB.
+        run: uv run alembic upgrade head
+      - name: Alembic drift check
+        # Fails if store/tables.py drifted from the migrations (an owed revision).
+        run: uv run alembic check
+
   frontend:
     runs-on: ubuntu-latest
     steps:

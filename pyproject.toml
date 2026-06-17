@@ -22,7 +22,12 @@ dependencies = [
     "pydantic-settings>=2.6",
     "pyjwt>=2.9",
     "psycopg[binary]>=3.2",
-    "pgvector>=0.3",
+    "pgvector>=0.4.2",
+    # SQLAlchemy 2.x Core (query builder, NOT the ORM session) over the
+    # postgresql+psycopg dialect is the production data layer (ADR-0006); Alembic
+    # owns versioned schema. psycopg3 stays the DBAPI driver.
+    "sqlalchemy[asyncio]>=2.0",
+    "alembic>=1.13",
     "opentelemetry-sdk>=1.27",
     "opentelemetry-api>=1.27",
     "apscheduler>=3.10,<4",
