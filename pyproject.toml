@@ -217,3 +217,14 @@ forbidden_modules = [
     "langgraph",
     "agentkit",
 ]
+
+
+[tool.mutmut]
+# Mutation-testing SPOT-CHECK (UHD-T10) — a MANUAL / nightly gate, NOT per-PR.
+# Scoped to the highest-stakes correctness/security modules: any surviving mutant
+# here is a hole in the test suite. Run: `mutmut run` then `mutmut results`.
+paths_to_mutate = [
+    "src/ultrahelpdesk/guardrails.py",
+    "src/ultrahelpdesk/auth.py",
+    "src/ultrahelpdesk/orchestrator.py",
+]
