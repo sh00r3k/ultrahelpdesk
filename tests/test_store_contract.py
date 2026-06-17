@@ -414,7 +414,18 @@ class TestPgStore(StoreContract):
                     "TRUNCATE message, ticket, support_report, kb_chunk, tenant "
                     "RESTART IDENTITY CASCADE"
                 )
-            _seed(s)
+                # PgStore.add_tenant is intentionally unimplemented (Pg tenants are
+                # provisioned out-of-band via cli._provision_tenant), so the shared
+                # _seed() can't seed Postgres — insert the two contract tenants by
+                # SQL here, mirroring that provisioning.
+                await conn.execute(
+                    "INSERT INTO tenant (id, name, hmac_secret, ai_mode) VALUES "
+                    "(%s, %s, %s, %s), (%s, %s, %s, %s)",
+                    (
+                        T_A, "A", "secret-a", AIMode.draft_only.value,
+                        T_B, "B", "secret-b", AIMode.off.value,
+                    ),
+                )
             yield s
         finally:
             await pool.close()
