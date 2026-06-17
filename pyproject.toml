@@ -31,6 +31,9 @@ dependencies = [
     # Langfuse tracing is OPTIONAL (off unless LANGFUSE_ENABLED=true). Pinned <3:
     # the 3.x SDK targets the Langfuse v3 server and is incompatible with v2.
     "langfuse>=2.50,<3",
+    "opentelemetry-exporter-otlp-proto-http>=1.42.1",
+    "opentelemetry-instrumentation-fastapi>=0.63b1",
+    "opentelemetry-instrumentation-httpx>=0.63b1",
 ]
 
 [project.scripts]

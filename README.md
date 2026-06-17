@@ -92,7 +92,7 @@ docker run -p 8000:8000 ultrahelpdesk   # CMD `helpdesk serve`; HEALTHCHECK on /
 | **Realtime** | SSE streams for the widget (`/tickets/{id}/stream`) and staff panel (`/staff/stream`) | ✅ Wired |
 | **Frontend** | React 18 + Vite 5 + Tailwind 3 SPA (chat widget + staff panel), built in Docker/CI | ✅ Wired |
 | **Observability** | Langfuse v2 callback handler (OFF by default) | ✅ Optional |
-| **OpenTelemetry spans** | OTel deps declared; endpoint read into settings | 🚧 Planned (not yet wired) |
+| **OpenTelemetry spans** | TracerProvider + OTLP/HTTP exporter, FastAPI + httpx auto-instrumentation, per-node graph spans; INERT unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set | ✅ Wired (off by default) |
 | **MCP server** (`kb_search` / `ticket_lookup`) | Expose KB + ticket tools over Model Context Protocol | 🚧 Planned (dep removed until built — see docs/backlog.md) |
 | **SQLAlchemy Core data layer** | Migrate raw psycopg3 SQL → SQLAlchemy Core query builder behind the same Store Protocol | 🚧 Planned direction |
 
@@ -167,7 +167,7 @@ The graph is a `StateGraph` with conditional edges (`route_after_guardrail`, `ro
 - **Cost accounting:** every LLM call emits a `CostRecord`; `to_result` sums them and enforces `ultrahelpdesk_max_cost_per_ticket` (default `$0.05`). A separate global `llm_max_cost_usd` ceiling (default `$1.0`, raised above agentkit's `$0.10`) guards a single invocation.
 - **Tracing:** `observability.py` builds a Langfuse v2 `CallbackHandler` and a `run_config()`. **Off by default** — enable with `LANGFUSE_ENABLED=true` plus host/public/secret keys.
 - **Metrics:** in-process counters exposed at `GET /metrics.json`.
-- **OpenTelemetry:** deps are declared and `OTEL_EXPORTER_OTLP_ENDPOINT` is read into settings, but spans are **not yet emitted** — this is a planned wiring task, not a current feature.
+- **OpenTelemetry:** `observability.setup_tracing(app, settings)` (called once in the FastAPI lifespan) installs a `TracerProvider` (`service.name=ultrahelpdesk`) with a `BatchSpanProcessor` → OTLP/HTTP exporter, auto-instruments FastAPI (excluding `healthz`/`readyz`/`metrics.json`) and the httpx client fronting the LLM gateway, and the graph emits a span per node (`graph.classify|guardrail|retrieve|resolve|escalate`) with useful attributes (category/urgency, blocked, chunk_count, confident/confidence/context_injection, total_cost_usd/over_budget). **Off by default** — fully INERT (no provider, no instrumentation) unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set, so the test suite needs no collector.
 
 ## Security & multi-tenancy
 

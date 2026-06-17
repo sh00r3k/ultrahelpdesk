@@ -89,6 +89,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Bind the serving loop so write paths running in FastAPI's sync threadpool
     # can hop back onto it to publish SSE events (events.publish_threadsafe).
     hub.bind_loop(asyncio.get_running_loop())
+    # Wire OpenTelemetry tracing once at startup. Self-disabling: a no-op unless
+    # settings.otel_endpoint (OTEL_EXPORTER_OTLP_ENDPOINT) is set, so dev/tests
+    # install no provider and emit no spans. Reached by both branches below.
+    from . import observability
+
+    observability.setup_tracing(app, settings)
     scheduler = None
     if settings.use_pg_store:
         # Prod: open the shared async Postgres pool (agentkit.db.pg_pool) for the

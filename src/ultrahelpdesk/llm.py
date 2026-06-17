@@ -19,6 +19,7 @@ from __future__ import annotations
 from typing import TypeVar, cast
 
 from agentkit import LLMClient, Usage, get_logger
+from opentelemetry import trace
 from pydantic import BaseModel
 from tenacity import (
     retry,
@@ -31,6 +32,10 @@ from .config import ModelTier, settings
 from .schemas import CostRecord
 
 log = get_logger("ultrahelpdesk.llm")
+
+# No-op until observability.setup_tracing installs a provider — a span per
+# gateway call (with node/model/token attrs) costs nothing when OTel is off.
+tracer = trace.get_tracer("ultrahelpdesk.llm")
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -127,20 +132,26 @@ async def parse_structured(
     tier cost the graph/eval depend on. agentkit's own cost ceiling is a secondary
     guard; the helpdesk's per-ticket budget check lives in graph.to_result.
     """
-    parsed, usage = await _parse_with_retry(
-        messages=[
-            {"role": "system", "content": system},
-            {"role": "user", "content": user},
-        ],
-        output_format=output_format,
-        model_id=tier.model_id,
-        max_tokens=max_tokens,
-    )
-    cost = CostRecord(
-        node=node,
-        model_id=tier.model_id,
-        input_tokens=usage.prompt_tokens,
-        output_tokens=usage.completion_tokens,
-        cost_usd=tier.cost_usd(usage.prompt_tokens, usage.completion_tokens),
-    )
-    return parsed, cost
+    with tracer.start_as_current_span("llm.parse_structured") as span:
+        span.set_attribute("llm.node", node)
+        span.set_attribute("llm.model", tier.model_id)
+        parsed, usage = await _parse_with_retry(
+            messages=[
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            output_format=output_format,
+            model_id=tier.model_id,
+            max_tokens=max_tokens,
+        )
+        cost = CostRecord(
+            node=node,
+            model_id=tier.model_id,
+            input_tokens=usage.prompt_tokens,
+            output_tokens=usage.completion_tokens,
+            cost_usd=tier.cost_usd(usage.prompt_tokens, usage.completion_tokens),
+        )
+        span.set_attribute("llm.input_tokens", usage.prompt_tokens)
+        span.set_attribute("llm.output_tokens", usage.completion_tokens)
+        span.set_attribute("llm.cost_usd", cost.cost_usd)
+        return parsed, cost

@@ -19,11 +19,13 @@ this file is the forward-looking plan and the home for the deferred cascades.
   pre-commit, digest-pinned Docker base images.
 - `mypy --strict` green across `src` (blocking CI gate); only untyped
   third-party deps carry per-module `ignore_missing_imports` overrides.
+- **OpenTelemetry spans** — `observability.setup_tracing(app, settings)` wires a
+  `TracerProvider` + OTLP/HTTP exporter, FastAPI + httpx auto-instrumentation,
+  and per-node `graph.*` spans. INERT (no provider, no instrumentation) unless
+  `OTEL_EXPORTER_OTLP_ENDPOINT` is set, so the suite needs no collector.
 
 ## Next
 
-- **OpenTelemetry spans** — instrument api/llm/store/graph once
-  `setup_observability` lands; OTel deps are already declared.
 - **SQLAlchemy Core data layer** ([ADR-0006](adr/0006-sqlalchemy-core-data-layer.md))
   — migrate raw psycopg3 behind the unchanged `Store` Protocol; move adapters
   under `adapters/`.

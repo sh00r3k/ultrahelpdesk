@@ -20,14 +20,68 @@ Keys are NEVER hardcoded — they come from the host .env via Settings
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from agentkit import get_logger
 from langchain_core.runnables import RunnableConfig
 
 from .config import settings
 
+if TYPE_CHECKING:
+    from fastapi import FastAPI
+
+    from .config import Settings
+
 log = get_logger("ultrahelpdesk.observability")
+
+# Guard so a repeated lifespan/import never builds a second TracerProvider or
+# double-instruments httpx (FastAPIInstrumentor self-guards per-app; this covers
+# the process-global provider + the HTTPX client instrumentor).
+_tracing_configured = False
+
+
+def setup_tracing(app: FastAPI, settings: Settings) -> None:
+    """Wire OpenTelemetry tracing onto the FastAPI app — INERT unless configured.
+
+    Production-grade but OFF by default: if ``settings.otel_endpoint`` is falsy
+    (the test/dev default) this returns immediately — no TracerProvider, no
+    exporter, no instrumentation — so the suite needs no OTLP collector and stays
+    deterministic. When an endpoint IS set, it installs a TracerProvider with a
+    ``service.name`` resource, a BatchSpanProcessor → OTLP/HTTP exporter, and
+    instruments FastAPI (excluding the probe/scrape routes) and the httpx client
+    that fronts the LLM gateway. Idempotent: a second call is a no-op.
+
+    The OTel libraries ship no type stubs (``ignore_missing_imports`` is on), so
+    every value crossing from them is annotated locally to keep OUR code strict.
+    """
+    global _tracing_configured
+    endpoint = settings.otel_endpoint
+    if not endpoint:
+        log.debug("otel disabled")
+        return
+    if _tracing_configured:
+        return
+
+    from opentelemetry import trace
+    from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+    from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
+    from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor
+    from opentelemetry.sdk.resources import Resource
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import BatchSpanProcessor
+
+    resource: Resource = Resource.create({"service.name": settings.otel_service_name})
+    provider: TracerProvider = TracerProvider(resource=resource)
+    exporter: OTLPSpanExporter = OTLPSpanExporter(endpoint=endpoint)
+    provider.add_span_processor(BatchSpanProcessor(exporter))
+    trace.set_tracer_provider(provider)
+
+    # Probe/scrape routes are high-frequency and carry no useful trace signal.
+    FastAPIInstrumentor.instrument_app(app, excluded_urls="healthz,readyz,metrics.json")
+    HTTPXClientInstrumentor().instrument()
+
+    _tracing_configured = True
+    log.info("otel enabled", endpoint=endpoint, service=settings.otel_service_name)
 
 
 def callback_handler(

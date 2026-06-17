@@ -111,7 +111,8 @@ src/ultrahelpdesk/
   rag/             # ingest + retrieve (in-memory now, pgvector next)
   guardrails.py    # prompt-injection screening (OWASP LLM01)
   mcp/             # kb_search / ticket_lookup over MCP                 [TODO]
-  obs/             # OpenTelemetry spans (1 trace = 1 ticket message)   [TODO]
+  observability.py # OpenTelemetry tracing (setup_tracing) + Langfuse;
+                   #   per-node graph.* spans. OFF unless OTLP endpoint set.
   api.py           # FastAPI: the surface above
   widget/          # embed.js + minimal user & manager UIs              [TODO]
   eval/            # offline eval gate
@@ -124,5 +125,6 @@ src/ultrahelpdesk/
   accounting, in-memory retriever, guardrails, config + AIMode, unit tests.
 - **Next (backend slice):** `auth.py` (token verify) → `store/` (Postgres) →
   `orchestrator.py` (ai_mode application) → the ticket/manager endpoints.
-- **Then:** widget `embed.js`, SSE, pgvector, MCP, OTel, eval gate.
+- **Then:** widget `embed.js`, SSE, pgvector, MCP, eval gate. (OTel tracing is
+  now wired in `observability.py` — off unless an OTLP endpoint is configured.)
 - **Last:** integrate into `demo`, then `example`.

@@ -99,7 +99,21 @@ class Settings(BaseAgentSettings):  # type: ignore[misc]  # agentkit untyped (no
         return self.db_dsn
 
     ultrahelpdesk_max_cost_per_ticket: float = 0.05
-    otel_exporter_otlp_endpoint: str = ""
+    # --- OpenTelemetry tracing (additive, OFF by default) -----------------
+    # Bound to the standard env var OTEL_EXPORTER_OTLP_ENDPOINT (the OTel
+    # convention) and the legacy `otel_exporter_otlp_endpoint` name. When EMPTY
+    # (tests, dev), observability.setup_tracing is a hard no-op: no provider, no
+    # instrumentation, no exporter — the suite needs no collector and stays
+    # deterministic. Supply the collector URL in prod to start emitting spans.
+    otel_endpoint: str = Field(
+        "",
+        validation_alias=AliasChoices(
+            "otel_endpoint",
+            "otel_exporter_otlp_endpoint",
+        ),
+    )
+    # Resource service.name attached to every span (OTel resource attribute).
+    otel_service_name: str = "ultrahelpdesk"
     # When true, the FastAPI app's lifespan swaps the dev InMemoryStore for a
     # PgStore(database_url) and runs init_schema() once at startup. Default false
     # so the unit suite (which never sets it) keeps the zero-infra in-memory
