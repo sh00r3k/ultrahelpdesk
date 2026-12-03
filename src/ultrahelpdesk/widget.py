@@ -57,7 +57,7 @@ EMBED_JS = r"""/* ultrahelpdesk embed loader — mounts the full-page React widg
   document.head.appendChild(st);
 
   var frame = document.createElement("iframe");
-  frame.className = "uhd-frame"; frame.title = "Поддержка";
+  frame.className = "uhd-frame"; frame.title = "Support";
   frame.src = frameSrc;
   mount.appendChild(frame);
 })();

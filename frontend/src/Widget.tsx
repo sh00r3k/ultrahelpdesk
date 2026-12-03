@@ -161,11 +161,11 @@ export function Widget() {
     <div className="flex-1 overflow-y-auto scrollbar-thin">
       <div className="mx-auto w-full max-w-2xl px-4 py-6">
         <div className="mb-1 flex items-center gap-2 text-lg font-semibold text-content">
-          <LifeBuoy className="h-5 w-5 text-accent" /> Помощь
+          <LifeBuoy className="h-5 w-5 text-accent" /> Support
         </div>
         <p className="mb-4 text-sm text-content/60">
-          Опиши вопрос — ответим здесь же. Частые вопросы решает ассистент
-          мгновенно; сложные передаём оператору.
+          Tell us what you need help with. The assistant can answer common
+          questions and pass more complex requests to our support team.
         </p>
 
         {/* Toolbar: new ticket + history toggle */}
@@ -175,7 +175,7 @@ export function Widget() {
             disabled={ticket === null}
             className="inline-flex items-center gap-1.5 text-sm"
           >
-            <Plus className="h-4 w-4" /> Новый тикет
+            <Plus className="h-4 w-4" /> New ticket
           </Button>
           {tickets.length > 0 && (
             <button
@@ -183,7 +183,7 @@ export function Widget() {
               onClick={() => setShowHistory((v) => !v)}
               className="inline-flex items-center gap-1.5 rounded-lg border border-content/15 px-3 py-1.5 text-sm text-content/70 transition hover:border-accent/40 hover:text-content"
             >
-              <Clock className="h-4 w-4" /> История ({tickets.length})
+              <Clock className="h-4 w-4" /> History ({tickets.length})
             </button>
           )}
         </div>
@@ -203,10 +203,10 @@ export function Widget() {
                   }`}
                 >
                   <span className="min-w-0 flex-1 truncate">
-                    {t.subject || "Без темы"}
+                    {t.subject || "No subject"}
                   </span>
                   <span className="shrink-0 text-[11px] text-content/50">
-                    {new Date(t.updated_at).toLocaleDateString("ru-RU")}
+                    {new Date(t.updated_at).toLocaleDateString("en")}
                   </span>
                   <StatusPill status={t.status} />
                 </button>
@@ -217,11 +217,11 @@ export function Widget() {
 
         {ticket ? (
           <div className="mb-3 inline-flex items-center gap-2 rounded-lg border border-content/10 bg-surface-elevated/40 px-3 py-1 text-xs text-content/70">
-            {ticket.subject || "Обращение"} <StatusPill status={ticket.status} />
+            {ticket.subject || "Support ticket"} <StatusPill status={ticket.status} />
           </div>
         ) : (
           <div className="mb-3 text-xs text-content/60">
-            Новое обращение — опишите вопрос ниже.
+            Describe your issue below to start a ticket.
           </div>
         )}
 
@@ -229,7 +229,7 @@ export function Widget() {
           <div className="mb-4 flex flex-col gap-3">
             {messages.map((m) => {
               const mine = !m.is_ai && m.author_role === "user";
-              const who = m.is_ai ? "🤖 Ассистент" : mine ? "Вы" : "Поддержка";
+              const who = m.is_ai ? "🤖 Assistant" : mine ? "You" : "Support";
               return (
                 <div
                   key={m.id}
@@ -250,7 +250,7 @@ export function Widget() {
                     <div className="whitespace-pre-wrap">{m.body}</div>
                   )}
                   <div className="mt-1 text-[11px] text-content/50">
-                    {who} · {new Date(m.created_at).toLocaleString("ru-RU")}
+                    {who} · {new Date(m.created_at).toLocaleString("en")}
                   </div>
                 </div>
               );
@@ -261,7 +261,7 @@ export function Widget() {
 
         {ticket && ticket.status === "closed" && (
           <div className="mb-2 text-xs text-content/60">
-            Это обращение закрыто. Отправьте сообщение — откроем новое.
+            This ticket is closed. Send a message to open a new one.
           </div>
         )}
 
@@ -270,7 +270,7 @@ export function Widget() {
         <textarea
           className="w-full resize-y rounded-xl border border-content/15 bg-surface px-3 py-2 text-sm text-content outline-none placeholder:text-content/40 focus:border-accent/50"
           rows={4}
-          placeholder="Ваше сообщение…"
+          placeholder="Your message…"
           value={text}
           maxLength={4000}
           onChange={(e) => setText(e.target.value)}
@@ -280,10 +280,10 @@ export function Widget() {
         />
         <div className="mt-2 flex items-center gap-3">
           <Button onClick={() => void send()} disabled={busy || !text.trim()}>
-            {busy ? "…" : "Отправить"}
+            {busy ? "…" : "Send"}
           </Button>
           <span className="text-xs text-content/50">
-            Ctrl/⌘+Enter — отправить.
+            Press Ctrl/⌘+Enter to send.
           </span>
         </div>
       </div>
@@ -303,10 +303,10 @@ function byRecent(a: Ticket, b: Ticket): number {
 }
 
 const STATUS_LABEL: Record<TicketStatus, string> = {
-  open: "в работе",
-  pending_human: "ожидает оператора",
-  resolved: "решён",
-  closed: "закрыт",
+  open: "In progress",
+  pending_human: "Waiting for an agent",
+  resolved: "Resolved",
+  closed: "Closed",
 };
 
 function StatusPill({ status }: { status: TicketStatus }) {

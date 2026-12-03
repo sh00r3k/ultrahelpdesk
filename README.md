@@ -2,8 +2,7 @@
 
 > An embeddable, multi-tenant **support-intelligence agent** — a LangGraph supervisor that classifies, retrieves, resolves, and escalates support tickets over a per-tenant RAG knowledge base, with cost accounting, prompt-injection guardrails, and an offline eval harness.
 
-<!-- BADGES: replace OWNER/REPO once the public repo URL is final. The CI badge points at the existing .github/workflows/ci.yml. -->
-[![CI](https://img.shields.io/github/actions/workflow/status/OWNER/ultrahelpdesk/ci.yml?branch=main&label=CI&logo=githubactions&logoColor=white)](../../actions/workflows/ci.yml)
+[![CI](https://img.shields.io/github/actions/workflow/status/sh00r3k/ultrahelpdesk/ci.yml?branch=main&label=CI&logo=githubactions&logoColor=white)](https://github.com/sh00r3k/ultrahelpdesk/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/python-3.12-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![LangGraph](https://img.shields.io/badge/LangGraph-0.2+-1C3C3C)](https://langchain-ai.github.io/langgraph/)
@@ -11,11 +10,6 @@
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
 **Quick Start** · **Features** · **Architecture** · **Docs**
-
-<!-- HERO MEDIA: add a GIF of the chat widget answering a ticket + the staff panel here.
-     Recommended: docs/media/demo.gif (≤ ~5 MB, looped, ~10–15 s). Recruiters scan the
-     top of the README first — this is the single highest-value visual to supply. -->
-<!-- ![ultrahelpdesk demo](docs/media/demo.gif) -->
 
 ---
 
@@ -41,7 +35,7 @@ uv sync --locked --group dev    # reproducible from the committed uv.lock
 cp env.example .env   # then edit LLM_BASE_URL / LLM_API_KEY / JWT_SECRET as needed
 
 # 3. Run the test suite (zero infra: InMemoryStore + fake invoke + HS256 test tokens)
-uv run pytest -q
+uv run pytest -q -m "not pg"
 
 # 4. Boot the API + bundled widget/staff SPA on http://0.0.0.0:8000
 uv run helpdesk serve            # health: GET /healthz · readiness: GET /readyz

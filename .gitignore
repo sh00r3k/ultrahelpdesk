@@ -1,15 +1,26 @@
 # Frontend: source is committed; node_modules and the built bundle are not.
 # The SPA is built in the Docker `frontend` stage into src/ultrahelpdesk/static.
-frontend/node_modules/
+node_modules/
 frontend/.vite/
 
 # Built SPA artifact (emitted by `vite build`, served at /widget + /staff).
 src/ultrahelpdesk/static/
 
+.venv/
 __pycache__/
 *.py[cod]
 .coverage
+.coverage.*
+htmlcov/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.import_linter_cache/
 .hypothesis/
 mutants/
 .mutmut-cache
 .claude/
+
+# Local environment files. The tracked template is env.example.
+.env
+.env.*

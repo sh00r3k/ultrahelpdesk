@@ -42,7 +42,7 @@ jobs:
       - name: Pytest (branch coverage gate)
         # Branch coverage with a fail-under floor (UHD-T05); -m 'not pg' keeps
         # the default run zero-infra (Postgres integration tests are opt-in).
-        run: uv run pytest tests -q -m "not pg" --cov-branch --cov-fail-under=72
+        run: uv run pytest tests -q -m "not pg" --cov=src/ultrahelpdesk --cov-branch --cov-fail-under=72
       - name: Offline eval (golden set)
         # Scores the golden tickets and fails on a quality regression (UHD-T09/F14).
         run: uv run helpdesk eval
